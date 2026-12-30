@@ -40,7 +40,11 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
     /**
      * 兜底补偿：线上渠道已 SUCCESS 且不存在任何退款记录，并满足以下任一异常的 ORDER 支付单：
      * (a) 关联订单已 CANCELLED（迟到支付漏建退款单/人为缺失）；
-     * (b) 同订单已存在另一笔更早的 SUCCESS/REFUNDED 支付单（p2.id &lt; p.id，异常重复扣款漏建退款单）。
+     * (b) 同订单已存在另一笔更早的 SUCCESS/REFUNDED 支付单（p2.id < p.id，异常重复扣款漏建退款单）；
+     *     但订单处于 REFUNDING + SELF_INSTANT_REFUND 多支付单歧义态时不在 SQL 内自动退还（由 ERROR 告警转人工）；
+     * (c) 订单处于 REFUNDING 且 cancel_type='SELF_INSTANT_REFUND'（仅整单取消秒退，严禁误退部分退货
+     *     AFTER_SALE_REFUND），订单 update_time 超过 2 分钟缓冲（避免与正常同步发起退款竞态），且该订单下
+     *     SUCCESS/REFUNDED 支付单恰好 1 笔。
      * 过滤条件全部下推 SQL 并单批 LIMIT 200，避免生产全量加载。
      */
     @Select("""
@@ -51,14 +55,46 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
                AND (
                     EXISTS (SELECT 1 FROM biz_order o
                              WHERE o.order_no = p.order_no AND o.status = 'CANCELLED' AND o.deleted = 0)
-                    OR EXISTS (SELECT 1 FROM biz_payment_record p2
-                                WHERE p2.order_id = p.order_id AND p2.id < p.id
-                                  AND p2.status IN ('SUCCESS', 'REFUNDED'))
+                    OR (
+                        EXISTS (SELECT 1 FROM biz_payment_record p2
+                                 WHERE p2.order_id = p.order_id AND p2.id < p.id
+                                   AND p2.biz_type = 'ORDER' AND p2.status IN ('SUCCESS', 'REFUNDED'))
+                        AND NOT EXISTS (SELECT 1 FROM biz_order ox
+                                         WHERE ox.order_no = p.order_no AND ox.deleted = 0
+                                           AND ox.status = 'REFUNDING' AND ox.cancel_type = 'SELF_INSTANT_REFUND')
+                    )
+                    OR EXISTS (SELECT 1 FROM biz_order o
+                                WHERE o.order_no = p.order_no AND o.deleted = 0
+                                  AND o.status = 'REFUNDING'
+                                  AND o.cancel_type = 'SELF_INSTANT_REFUND'
+                                  AND o.update_time < DATE_SUB(NOW(), INTERVAL 2 MINUTE)
+                                  AND (SELECT COUNT(*) FROM biz_payment_record px
+                                        WHERE px.order_id = o.id AND px.biz_type = 'ORDER'
+                                          AND px.status IN ('SUCCESS', 'REFUNDED')) = 1)
                )
              ORDER BY p.id ASC
              LIMIT 200
             """)
     java.util.List<PaymentRecord> selectSuccessOrderPaymentsWithoutRefund();
+
+    /** 歧义告警扫描：REFUNDING + SELF_INSTANT_REFUND 且成功/已退款支付单 >= 2 笔的异常订单（只读告警，不盲退） */
+    @Select("""
+            SELECT DISTINCT o.id FROM biz_order o
+             WHERE o.deleted = 0 AND o.status = 'REFUNDING' AND o.cancel_type = 'SELF_INSTANT_REFUND'
+               AND (SELECT COUNT(*) FROM biz_payment_record p
+                     WHERE p.order_id = o.id AND p.biz_type = 'ORDER'
+                       AND p.status IN ('SUCCESS', 'REFUNDED')) >= 2
+             ORDER BY o.id ASC
+             LIMIT 200
+            """)
+    java.util.List<Long> selectAmbiguousRefundingOrderIds();
+
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{orderId} AND biz_type = 'ORDER' AND status IN ('SUCCESS', 'REFUNDED')
+             ORDER BY id ASC
+            """)
+    java.util.List<PaymentRecord> selectSuccessPaymentsByOrder(@Param("orderId") Long orderId);
 
     /** 同订单已成功入账的其他支付单（防重复扣款第二道防线） */
     @Select("""

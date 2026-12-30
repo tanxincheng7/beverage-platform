@@ -175,7 +175,12 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
   - `SUCCESS` → 走与回调相同的幂等入账路径（`biz_notify_log` 幂等键 `pay:notify:{channel}:{transactionId}`）：订单仍 `WAIT_PAY` 时进入 `PAID_WAIT_PICK`；订单已 `CANCELLED`/已由其他方式支付时触发迟到支付自动原路退款（`refund:late-pay:{paymentId}`）；
   - `CLOSED` → CAS 置支付单 `CLOSED`（写 `close_time`）；
   - `NOTPAY/PROCESSING` 或查单异常 → 保持 `PAYING` 待下次重试。
-- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、**不存在任何 `biz_refund_record(payment_id = p.id)`**，且满足任一异常：① 关联订单 `CANCELLED`（`EXISTS biz_order.status='CANCELLED'`）；② 同订单存在另一笔更早的 `SUCCESS/REFUNDED` 支付单（`EXISTS biz_payment_record p2 WHERE p2.order_id = p.order_id AND p2.id < p.id`）。过滤条件全部下推 SQL 并单批 `LIMIT 200`；幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
+- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、**不存在任何 `biz_refund_record(payment_id = p.id)`**，且满足任一异常：
+  - (a) 关联订单 `CANCELLED`（`EXISTS biz_order.status='CANCELLED'`）；
+  - (b) 同订单存在另一笔更早的 `SUCCESS/REFUNDED` 支付单（`EXISTS biz_payment_record p2 WHERE p2.order_id = p.order_id AND p2.id < p.id`）；**但订单处于 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 多支付单歧义态时不在 SQL 内自动退还**；
+  - (c) 订单处于 `REFUNDING` **且仅限整单取消秒退类型 `cancel_type = 'SELF_INSTANT_REFUND'`**（严禁误退 Sprint 2 部分退货 `AFTER_SALE_REFUND`）、订单 `update_time < NOW() - 2 分钟`（2 分钟缓冲，避免与正常同步 `createRefundAndTrigger` 竞态）、且该订单下 `SUCCESS/REFUNDED` 支付单恰好 1 笔。
+  - 过滤条件全部下推 SQL 并单批 `LIMIT 200`；幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
+  - 只读歧义告警：对 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 且存在 `>= 2` 笔 `SUCCESS/REFUNDED`（`biz_type=ORDER`）支付单、其中任一支付单缺少足额成功退款的极端异常单，打印 `ERROR` 结构化告警（`ALERT ambiguous refunding order ... orderId/successPaymentCount/reason`，不含敏感明文，扫描 `LIMIT 200`）提示人工介入，**不盲退、不新增 OrderStatus 枚举**。
 - 调度入口：`job.scheduler.PlatformMaintenanceScheduler` 通过 `payment.facade.PaymentCompensationFacade` 定时调用 `compensateStalePayments`（每 2 分钟）/ `compensateStaleRefunds`（每 2 分钟）/ `compensateLatePaidPaymentsWithoutRefund`（每 5 分钟），任务入口 MySQL `GET_LOCK('job:<name>', 0)` 多实例互斥并在 `finally` 释放。
 - `int compensateStaleRefunds(LocalDateTime now)`：扫描 `status IN ('PENDING','PROCESSING') AND update_time <= now - 3min` 的退款单（含提交后崩溃未发出的 `PENDING`）：
   - 先 `queryRefund(outRefundNo)`：`SUCCESS` → 幂等完结（累计退款 + `markRefundCompleted`）；`PROCESSING` → 更新为 `PROCESSING`；`CLOSED/ABNORMAL` → `FAILED`；`NOT_FOUND` → 以**相同 `out_refund_no`** 重试 `refund`；

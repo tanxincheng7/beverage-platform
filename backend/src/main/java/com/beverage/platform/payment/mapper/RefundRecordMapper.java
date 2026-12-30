@@ -29,6 +29,13 @@ public interface RefundRecordMapper extends BaseMapper<RefundRecord> {
     @Select("SELECT * FROM biz_refund_record WHERE out_refund_no = #{outRefundNo} FOR UPDATE")
     RefundRecord selectByOutRefundNoForUpdate(@Param("outRefundNo") String outRefundNo);
 
+    /** 该支付单是否存在金额相等的成功退款（用于歧义订单告警判断是否已有完整退款） */
+    @Select("""
+            SELECT COUNT(*) FROM biz_refund_record
+             WHERE payment_id = #{paymentId} AND status = 'SUCCESS' AND refund_amount = #{amount}
+            """)
+    int countFullSuccessRefund(@Param("paymentId") Long paymentId, @Param("amount") BigDecimal amount);
+
     /** 同一原支付单下累计占用可退金额的退款：成功 + 处理中（含待处理 PENDING） */
     @Select("""
             SELECT COALESCE(SUM(refund_amount), 0) FROM biz_refund_record
