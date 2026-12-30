@@ -34,13 +34,14 @@ jobs:
           HIGH=0
           while IFS= read -r f; do
             [ -z "$f" ] && continue
-            if echo "$f" | grep -qE '^backend/src/main/java/(.*/)?(order|payment|credit|dist|warehouse|auth)/|^backend/src/main/resources/db/migration/|^backend/pom\.xml$|^\.github/workflows/|^AGENTS\.md$|^CLAUDE\.md$|^\.claude/|^docs/01-BUSINESS-RULES\.md$'; then
+            if echo "$f" | grep -qE '^backend/src/main/java/(.*/)?(order|payment|credit|dist|warehouse|auth)/|^backend/src/main/resources/db/migration/|^backend/pom\.xml$|^backend/src/test/java/.*/ArchitectureGuardTest\.java$|^\.github/workflows/|^AGENTS\.md$|^CLAUDE\.md$|^\.claude/|^docs/01-BUSINESS-RULES\.md$|^docs/review-checklist\.md$'; then
               HIGH=1
             fi
           done < /tmp/changed_files.txt
 
-          # 清理互斥旧标签，保证每次 push 后标签准确
-          for name in low-risk high-risk needs-m4-review; do
+          # 仅清理本 workflow 负责的互斥标签（low-risk / high-risk），
+          # 绝不删除 needs-m4-review（可能由人工补打；只增不删，保证不会误清人工标注）
+          for name in low-risk high-risk; do
             gh api -X DELETE "repos/$REPO/issues/$PR_NUMBER/labels/$name" >/dev/null 2>&1 || true
           done
 

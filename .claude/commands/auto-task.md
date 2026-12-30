@@ -46,13 +46,15 @@ argument-hint: <目标分支 main|sprint/name> <任务分支名或任务描述>
 ### 5. 提交与 PR
 1. 按 Conventional Commits 整理提交（`<type>(<scope>): <subject>`）；若分支仅 1 个未推送的初始提交可 `git commit --amend` 修正信息，否则追加修复提交（不 force push）。
 2. `git push -u origin <TASK_BRANCH>`。
-3. 创建 PR 并套用模板：`gh pr create --base <BASE_BRANCH> --head <TASK_BRANCH> --fill`（PR 正文必须按 `.github/pull_request_template.md` 补齐：改动摘要、目标分支与风险分级、真实测试结果、Flyway 变更确认、敏感信息自查、M4 审查状态）。
+3. 创建 PR 并套用模板（不要使用 `--fill`，避免模板被提交信息覆盖）：先按 `.github/pull_request_template.md` 生成填写完成的正文文件（如 `/tmp/pr-body.md`），再执行
+   `gh pr create --base <BASE_BRANCH> --head <TASK_BRANCH> --title "<type>(<scope>): <subject>" --body-file /tmp/pr-body.md`
+   （正文必须补齐：改动摘要、目标分支与风险分级、真实测试结果、Flyway 变更确认、敏感信息自查、M4 审查状态）。
 4. 若修改了业务分支，确认风险标签 workflow 已运行：`gh pr view --json labels`。
 5. 等待检查：`gh pr checks --watch`（或轮询 `gh pr checks <pr>` 直到全部检查结束），记录每个 check 的真实状态。
 
 ### 6. 自动收口规则（仅在门禁 + 审查 + CI 全部真实通过后才允许）
 读取 PR 标签（`gh pr view --json labels,baseRefName`）：
-- **目标分支为 `main` 且标签为 `low-risk`** 且 CI 全绿且审查 `APPROVE` →
+- **目标分支为 `main` 且标签为 `low-risk` 且不含 `high-risk` / `needs-m4-review`** 且 CI 全绿且审查 `APPROVE` →
   `gh pr merge <pr> --squash --delete-branch`
 - **目标分支为 `sprint/*`** 且 CI 全绿且审查 `APPROVE` →
   `gh pr merge <pr> --squash --delete-branch`（高危变动留在 Sprint 集成分支，待 Sprint 收口统一汇总 PR 提交 M4 审查）

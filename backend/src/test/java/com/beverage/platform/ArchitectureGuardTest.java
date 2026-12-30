@@ -1,6 +1,9 @@
 package com.beverage.platform;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +36,20 @@ class ArchitectureGuardTest {
     private static final String[] BUSINESS_PACKAGES = BUSINESS_MODULES.stream()
             .map(module -> "com.beverage.platform." + module + "..")
             .toArray(String[]::new);
+
+    /** docs/02 §2.1 分包依赖方向：模块 -> 允许依赖的模块（common 为公共基础设施，所有模块可依赖） */
+    private static final Map<String, Set<String>> ALLOWED_MODULE_DEPENDENCIES = Map.ofEntries(
+            Map.entry("auth", Set.of("common")),
+            Map.entry("customer", Set.of("auth", "common")),
+            Map.entry("product", Set.of("common")),
+            Map.entry("warehouse", Set.of("product", "common")),
+            Map.entry("order", Set.of("product", "warehouse", "customer", "common")),
+            Map.entry("payment", Set.of("order", "common")),
+            Map.entry("credit", Set.of("order", "customer", "common")),
+            Map.entry("dist", Set.of("order", "credit", "common")),
+            Map.entry("sfa", Set.of("customer", "product", "common")),
+            Map.entry("invoice", Set.of("order", "common")),
+            Map.entry("job", Set.of("order", "credit", "dist", "customer", "common")));
 
     private static final ArchCondition<JavaField> NOT_FLOAT_OR_DOUBLE =
             new ArchCondition<>("不得使用 float / double（含包装类型）") {
@@ -68,6 +85,25 @@ class ArchitectureGuardTest {
     }
 
     @Test
+    void module_dependencies_must_follow_docs_02_direction() {
+        List<String> allModules = new ArrayList<>(BUSINESS_MODULES);
+        allModules.add("common");
+        JavaClasses classes = importMainClasses();
+        for (String module : BUSINESS_MODULES) {
+            Set<String> allowed = ALLOWED_MODULE_DEPENDENCIES.get(module);
+            String[] forbidden = allModules.stream()
+                    .filter(other -> !other.equals(module) && !allowed.contains(other))
+                    .map(other -> "com.beverage.platform." + other + "..")
+                    .toArray(String[]::new);
+            ArchRule rule = noClasses()
+                    .that().resideInAPackage("com.beverage.platform." + module + "..")
+                    .should().dependOnClassesThat().resideInAnyPackage(forbidden)
+                    .allowEmptyShould(true);
+            rule.check(classes);
+        }
+    }
+
+    @Test
     void top_level_packages_must_be_free_of_cycles() {
         ArchRule rule = slices()
                 .matching("com.beverage.platform.(*)..")
@@ -77,10 +113,11 @@ class ArchitectureGuardTest {
     }
 
     @Test
-    void cross_module_must_not_depend_on_other_modules_internal_mapper_or_entity() {
+    void cross_module_must_not_depend_on_other_modules_internal_service_mapper_or_entity() {
         JavaClasses classes = importMainClasses();
         for (String module : BUSINESS_MODULES) {
             String[] internals = {
+                    "com.beverage.platform." + module + ".service..",
                     "com.beverage.platform." + module + ".mapper..",
                     "com.beverage.platform." + module + ".entity.."
             };

@@ -52,7 +52,7 @@
 - **高危模块多任务开发**：使用 **Sprint 集成分支 `sprint/<sprint-name>`**（如 `sprint/s1-order-core`）：
   - 每个单任务 PR 基于并合入 `sprint/<sprint-name>`（自动 squash 合并，不污染 `main`）；
   - Sprint 收口时开 **1 个汇总 PR** → `main`，并打 `needs-m4-review` 标签，**批量贴给 MiniMax M4 红队审查一次**，通过后再合入 `main`。
-  - 高危路径清单（由 `.github/workflows/pr-risk-label.yml` 自动判定）：`backend/src/main/java/**/order/**`、`payment/**`、`credit/**`、`dist/**`、`warehouse/**`、`auth/**`、`backend/src/main/resources/db/migration/**`、`backend/pom.xml`、`.github/workflows/**`、`AGENTS.md`、`CLAUDE.md`、`.claude/**`、`docs/01-BUSINESS-RULES.md`。
+  - 高危路径清单（由 `.github/workflows/pr-risk-label.yml` 自动判定）：`backend/src/main/java/**/order/**`、`payment/**`、`credit/**`、`dist/**`、`warehouse/**`、`auth/**`、`backend/src/main/resources/db/migration/**`、`backend/src/test/java/**/ArchitectureGuardTest.java`、`backend/pom.xml`、`.github/workflows/**`、`AGENTS.md`、`CLAUDE.md`、`.claude/**`、`docs/01-BUSINESS-RULES.md`、`docs/review-checklist.md`。
 
 ### 6.2 Conventional Commits 规范
 - 提交信息统一格式：`<type>(<scope>): <subject>`（`type` ∈ `feat|fix|docs|chore|test|refactor|perf|build|ci`，`subject` 小写英文 + 简明动词短语；正文可选，说明“为什么”）。
@@ -71,7 +71,7 @@
    - 测试失败或审查 `REQUEST_CHANGES` → 自动修复后重新执行第一、二层；
    - **自动返修最多 3 轮**；第 3 轮仍不通过必须立即硬停止并汇报残留问题，**绝不强推、绝不伪造通过、绝不降低门禁标准**。
 4. **第四层：分级自动合并 / Sprint 级 M4 总审**
-   - 目标分支 `main` + 标签 `low-risk` + CI 全绿 + 审查 `APPROVE` → `gh pr merge --squash --delete-branch` 自动合并；
+   - 目标分支 `main` + 标签 `low-risk`（且**不含** `high-risk` / `needs-m4-review`）+ CI 全绿 + 审查 `APPROVE` → `gh pr merge --squash --delete-branch` 自动合并；
    - 目标分支 `sprint/*` + CI 全绿 + 审查 `APPROVE` → 自动 squash 合入 Sprint 集成分支（高危变动留待 Sprint 收口统一汇总 PR 提交 M4 红队审查）；
    - 目标分支 `main` 且含 `high-risk` / `needs-m4-review` 标签 → **停止自动合并**，输出给 M4 红队审查的精简摘要与 `git diff` 范围命令，等待人工/M4 放行。
    - 一键流水线命令见 `.claude/commands/auto-task.md`（`/auto-task`）。
