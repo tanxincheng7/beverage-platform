@@ -134,7 +134,7 @@ class PaymentSpiAbsenceUnitTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void duplicatePaymentOnWaitPayOrderIsRejectedWithPay409002() {
+    void duplicatePaymentOnWaitPayOrderEnqueuesOutboxRefundAndReturnsLatePaid() {
         PaymentRecordMapper paymentRecordMapper = mock(PaymentRecordMapper.class);
         RefundRecordMapper refundRecordMapper = mock(RefundRecordMapper.class);
         NotifyLogMapper notifyLogMapper = mock(NotifyLogMapper.class);
@@ -156,21 +156,27 @@ class PaymentSpiAbsenceUnitTest {
         other.setPaymentNo("PAY-OTHER-SUCCESS");
         other.setOrderId(9003L);
         other.setStatus("SUCCESS");
+        RefundRecord outbox = new RefundRecord();
+        outbox.setId(56L);
+        outbox.setPaymentId(3L);
+        outbox.setOutRefundNo("PAY-DUP-1:late");
+        outbox.setStatus("PENDING");
 
         when(paymentRecordMapper.selectById(3L)).thenReturn(payment);
         when(paymentRecordMapper.casPaid(anyLong(), any(), any())).thenReturn(1);
         when(orderPaymentFacade.lockOrderForPayment(9003L)).thenReturn(snapshot("WAIT_PAY"));
         when(paymentRecordMapper.selectOtherSuccessByOrder(9003L, 3L)).thenReturn(other);
+        when(refundTxService.ensureLatePaymentRefund(payment)).thenReturn(outbox);
 
         PaymentNotifyTxService service = new PaymentNotifyTxService(paymentRecordMapper, refundRecordMapper,
                 notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), refundTxService);
 
-        BizException ex = assertThrows(BizException.class, () -> service.settlePaymentSuccess(99L, 3L,
-                "WECHAT_JSAPI", "TXN-DUP", new BigDecimal("10.00"), LocalDateTime.now()));
-        assertEquals("PAY_409_002", ex.getErrorCode().code());
+        PaymentNotifyTxService.SettleResult result = service.settlePaymentSuccess(99L, 3L, "WECHAT_JSAPI",
+                "TXN-DUP", new BigDecimal("10.00"), LocalDateTime.now());
+        assertEquals(PaymentNotifyTxService.SettleResult.LATE_PAID, result);
+        verify(refundTxService).ensureLatePaymentRefund(payment);
         verify(orderPaymentFacade, never()).markPaid(any(), any(), any(), any());
-        verify(refundTxService, never()).ensureLatePaymentRefund(any());
-        verify(notifyLogMapper, never()).markSuccess(anyLong(), any());
+        verify(notifyLogMapper).markSuccess(anyLong(), any());
     }
 
     @Test

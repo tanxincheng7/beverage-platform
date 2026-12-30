@@ -8,12 +8,19 @@ spring:
     hikari:
       # 支持真实多线程并发库存测试（如 12 线程同时抢锁）
       maximum-pool-size: 20
+      # 数据库会话时区强一致（与 JVM Asia/Shanghai 对齐）
+      connection-init-sql: "SET time_zone = '+08:00'"
   data:
     redis:
       host: ${TEST_REDIS_HOST:127.0.0.1}
       port: ${TEST_REDIS_PORT:6379}
       password: ${TEST_REDIS_PASSWORD:beverage_redis_pwd}
       database: 15
+
+# 测试环境关闭定时调度，专注数据行为（Job 集成测试直接调用 PlatformMaintenanceScheduler 方法验证）
+app:
+  jobs:
+    enabled: false
 
 # 测试环境禁用 MockPayGateway，统一走真实 WechatPayV3Gateway / AlipayAppGateway 协议栈并指向内存 WireMock；
 # 动态密钥/基址由 BaseIntegrationTest 的 @DynamicPropertySource 注入（见 PaymentTestEnvironment）。

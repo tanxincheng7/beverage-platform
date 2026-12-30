@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import com.beverage.platform.common.exception.BizException;
+import com.beverage.platform.common.spi.OrderRefundRequest;
+import com.beverage.platform.common.spi.OrderRefundTriggerSpi;
 import com.beverage.platform.payment.service.PaymentCompensationService;
 import com.beverage.platform.payment.service.RefundCreateCommand;
 import com.beverage.platform.payment.service.RefundService;
@@ -35,6 +37,8 @@ class PaymentRefundIntegrationTest extends PaymentIntegrationTestSupport {
 
     @Autowired
     private PaymentCompensationService compensationService;
+    @Autowired
+    private OrderRefundTriggerSpi orderRefundTriggerSpi;
     @Autowired
     private RefundService refundService;
 
@@ -259,16 +263,17 @@ class PaymentRefundIntegrationTest extends PaymentIntegrationTestSupport {
         String ownerToken = loginAndGetToken("13900009681");
         long orderId = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
         String orderNo = orderNoOf(orderId);
+        long paymentId = paymentIdOf(orderId);
         stubRefundProcessing("50300100", 2000, 1500);
 
-        RefundCreateCommand first = new RefundCreateCommand(orderId, "WECHAT_JSAPI",
+        RefundCreateCommand first = new RefundCreateCommand(paymentId, orderId, "WECHAT_JSAPI",
                 "refund:test1:ORDER_CANCEL", orderNo + ":r1", bd("15.00"), "ORDER_CANCEL", "ORIGINAL", "partial-1");
         refundService.createRefundAndTrigger(first);
         assertEquals("PROCESSING", jdbcTemplate.queryForObject(
                 "SELECT status FROM biz_refund_record WHERE out_refund_no = ?", String.class, orderNo + ":r1"));
 
         // 累计 15.00 + 6.00 > 实付 20.00 → PAY_409_004，不产生第二张退款单、不调用渠道
-        RefundCreateCommand second = new RefundCreateCommand(orderId, "WECHAT_JSAPI",
+        RefundCreateCommand second = new RefundCreateCommand(paymentId, orderId, "WECHAT_JSAPI",
                 "refund:test2:ORDER_CANCEL", orderNo + ":r2", bd("6.00"), "ORDER_CANCEL", "ORIGINAL", "partial-2");
         BizException ex = assertThrows(BizException.class, () -> refundService.createRefundAndTrigger(second));
         assertEquals("PAY_409_004", ex.getErrorCode().code());
@@ -477,7 +482,7 @@ class PaymentRefundIntegrationTest extends PaymentIntegrationTestSupport {
         PaymentTestEnvironment.stubWechatPost("/v3/refund/domestic/refunds", 200,
                 "{\"refund_id\":\"RF-PART-001\",\"status\":\"SUCCESS\",\"success_time\":\"2026-12-30T18:30:00+08:00\","
                         + "\"amount\":{\"total\":2000,\"refund\":500}}");
-        refundService.createRefundAndTrigger(new RefundCreateCommand(orderId, "WECHAT_JSAPI",
+        refundService.createRefundAndTrigger(new RefundCreateCommand(paymentId, orderId, "WECHAT_JSAPI",
                 "refund:partial:ORDER_CANCEL", orderNo + ":partial1", bd("5.00"), "ORDER_CANCEL", "ORIGINAL",
                 "sync partial refund"));
 
@@ -493,5 +498,95 @@ class PaymentRefundIntegrationTest extends PaymentIntegrationTestSupport {
                 "SELECT status, refunded_amount FROM biz_order WHERE id = ?", orderId);
         assertEquals("PAID_WAIT_PICK", orderRow.get("status"));
         assertEquals(0, bd("0.00").compareTo((BigDecimal) orderRow.get("refunded_amount")));
+    }
+
+    @Test
+    void refundBindsToExplicitEarlierPaymentAmongMultipleSuccessPayments() throws Exception {
+        seedPaymentBase();
+        String ownerToken = loginAndGetToken("13900009681");
+        long orderId = createStoreOrder(ownerToken, 2, "WECHAT_JSAPI");
+        String orderNo = orderNoOf(orderId);
+        // 异常态：同一订单存在两笔 SUCCESS 支付单（跨渠道/不同金额）：较早 A=20.00(WECHAT_JSAPI)，B=15.00(WECHAT_APP)
+        jdbcTemplate.update("""
+                INSERT INTO biz_payment_record (id, payment_no, order_id, order_no, store_id, biz_type, channel, amount,
+                    status, transaction_id, out_trade_no, offline_verify_status, refunded_amount, idempotent_key)
+                VALUES (990501, 'PAY-MULTI-A', ?, ?, 9301, 'ORDER', 'WECHAT_JSAPI', 20.00, 'SUCCESS', 'TX-A', 'PAY-MULTI-A',
+                    'NOT_REQUIRED', 0.00, ?)
+                """, orderId, orderNo, "pay:" + orderNo + ":WECHAT_JSAPI:1");
+        jdbcTemplate.update("""
+                INSERT INTO biz_payment_record (id, payment_no, order_id, order_no, store_id, biz_type, channel, amount,
+                    status, transaction_id, out_trade_no, offline_verify_status, refunded_amount, idempotent_key)
+                VALUES (990502, 'PAY-MULTI-B', ?, ?, 9301, 'ORDER', 'WECHAT_APP', 15.00, 'SUCCESS', 'TX-B', 'PAY-MULTI-B',
+                    'NOT_REQUIRED', 0.00, ?)
+                """, orderId, orderNo, "pay:" + orderNo + ":WECHAT_APP:1");
+        // 对较早 payment_id=990501 退款 18.00（> 另一笔 15.00 但 <= 本笔 20.00）：必须精确挂在本笔，不误报 REFUND_EXCEEDS
+        PaymentTestEnvironment.stubWechatPost("/v3/refund/domestic/refunds", 200,
+                "{\"refund_id\":\"RF-MULTI-A\",\"out_refund_no\":\"" + orderNo + ":multiA\",\"status\":\"SUCCESS\","
+                        + "\"success_time\":\"2026-12-30T20:00:00+08:00\",\"amount\":{\"total\":2000,\"refund\":1800}}");
+        refundService.createRefundAndTrigger(new RefundCreateCommand(990501L, orderId, "WECHAT_JSAPI",
+                "refund:multi:A", orderNo + ":multiA", bd("18.00"), "ORDER_CANCEL", "ORIGINAL", "multi bind"));
+        Map<String, Object> refundRow = jdbcTemplate.queryForMap(
+                "SELECT * FROM biz_refund_record WHERE out_refund_no = ?", orderNo + ":multiA");
+        assertEquals(990501L, ((Number) refundRow.get("payment_id")).longValue());
+        assertEquals("SUCCESS", refundRow.get("status"));
+        assertEquals(0, bd("18.00").compareTo((BigDecimal) refundRow.get("refund_amount")));
+        Map<String, Object> payA = jdbcTemplate.queryForMap(
+                "SELECT status, refunded_amount FROM biz_payment_record WHERE id = 990501");
+        assertEquals("SUCCESS", payA.get("status"));
+        assertEquals(0, bd("18.00").compareTo((BigDecimal) payA.get("refunded_amount")));
+        Map<String, Object> payB = jdbcTemplate.queryForMap(
+                "SELECT status, refunded_amount FROM biz_payment_record WHERE id = 990502");
+        assertEquals("SUCCESS", payB.get("status"));
+        assertEquals(0, bd("0.00").compareTo((BigDecimal) payB.get("refunded_amount")));
+
+        // 强校验：paymentId 所属订单与 command.orderId 不一致 → 拒绝
+        BizException mismatch = assertThrows(BizException.class, () -> refundService.createRefundAndTrigger(
+                new RefundCreateCommand(990501L, 999999L, "WECHAT_JSAPI", "refund:multi:bad", orderNo + ":bad",
+                        bd("1.00"), "ORDER_CANCEL", "ORIGINAL", "bad")));
+        assertEquals("COMMON_400_001", mismatch.getErrorCode().code());
+        // 强校验：渠道与支付单不一致 → 拒
+        BizException channelMismatch = assertThrows(BizException.class, () -> refundService.createRefundAndTrigger(
+                new RefundCreateCommand(990501L, orderId, "WECHAT_APP", "refund:multi:bad2", orderNo + ":bad2",
+                        bd("1.00"), "ORDER_CANCEL", "ORIGINAL", "bad")));
+        assertEquals("PAY_422_001", channelMismatch.getErrorCode().code());
+    }
+
+    @Test
+    void instantRefundSpiDeterministicallyBindsPrimarySuccessPaymentWhenMultipleCandidates() throws Exception {
+        seedPaymentBase();
+        String ownerToken = loginAndGetToken("13900009681");
+        long orderId = createStoreOrder(ownerToken, 2, "WECHAT_JSAPI");
+        String orderNo = orderNoOf(orderId);
+        // 订单快照主成功单：实付 20.00 / 渠道 WECHAT_JSAPI；同订单同渠道另有一笔 15.00 SUCCESS 支付单
+        jdbcTemplate.update("UPDATE biz_order SET paid_amount = 20.00, pay_channel = 'WECHAT_JSAPI' WHERE id = ?", orderId);
+        jdbcTemplate.update("""
+                INSERT INTO biz_payment_record (id, payment_no, order_id, order_no, store_id, biz_type, channel, amount,
+                    status, transaction_id, out_trade_no, offline_verify_status, refunded_amount, idempotent_key)
+                VALUES (990511, 'PAY-SPI-A', ?, ?, 9301, 'ORDER', 'WECHAT_JSAPI', 20.00, 'SUCCESS', 'TX-SPI-A', 'PAY-SPI-A',
+                    'NOT_REQUIRED', 0.00, ?)
+                """, orderId, orderNo, "pay:" + orderNo + ":WECHAT_JSAPI:1");
+        jdbcTemplate.update("""
+                INSERT INTO biz_payment_record (id, payment_no, order_id, order_no, store_id, biz_type, channel, amount,
+                    status, transaction_id, out_trade_no, offline_verify_status, refunded_amount, idempotent_key)
+                VALUES (990512, 'PAY-SPI-B', ?, ?, 9301, 'ORDER', 'WECHAT_JSAPI', 15.00, 'SUCCESS', 'TX-SPI-B', 'PAY-SPI-B',
+                    'NOT_REQUIRED', 0.00, ?)
+                """, orderId, orderNo, "pay:" + orderNo + ":WECHAT_JSAPI:2");
+        PaymentTestEnvironment.stubWechatPost("/v3/refund/domestic/refunds", 200,
+                "{\"refund_id\":\"RF-SPI-A\",\"status\":\"SUCCESS\","
+                        + "\"success_time\":\"2026-12-30T20:30:00+08:00\",\"amount\":{\"total\":2000,\"refund\":2000}}");
+        orderRefundTriggerSpi.triggerRefund(new OrderRefundRequest(orderId, orderNo, orderNo + ":cancel",
+                bd("20.00"), "WECHAT_JSAPI", "SELF_INSTANT_REFUND"));
+        Map<String, Object> refund = jdbcTemplate.queryForMap(
+                "SELECT * FROM biz_refund_record WHERE idempotent_key = ?", "order:instant-refund:" + orderId);
+        assertEquals(990511L, ((Number) refund.get("payment_id")).longValue());
+        assertEquals("SUCCESS", refund.get("status"));
+        Map<String, Object> payA = jdbcTemplate.queryForMap(
+                "SELECT status, refunded_amount FROM biz_payment_record WHERE id = 990511");
+        assertEquals("REFUNDED", payA.get("status"));
+        assertEquals(0, bd("20.00").compareTo((BigDecimal) payA.get("refunded_amount")));
+        Map<String, Object> payB = jdbcTemplate.queryForMap(
+                "SELECT status, refunded_amount FROM biz_payment_record WHERE id = 990512");
+        assertEquals("SUCCESS", payB.get("status"));
+        assertEquals(0, bd("0.00").compareTo((BigDecimal) payB.get("refunded_amount")));
     }
 }

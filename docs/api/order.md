@@ -69,7 +69,7 @@
 - 存储：Hash field=`skuId`，value=`qty`；所有写操作刷新 TTL 30 天；门店来自 `StoreContext.currentStoreId`，跨门店互不可见（防 IDOR）。
 - `GET /api/v1/store/cart` — 实时过滤（SKU/SPU `ON_SHELF` + 区域可售 + 非赠品专用 `is_gift_only=0`）并调用 `ProductPricingFacade.calculatePrice` 重算：响应 `CartVo { items: [CartItemVo], goodsAmount, wholesalePriceVisible }`；`CartItemVo(skuId, skuName, boxQty, qty, unitPrice, priceType, lineAmount)`；不可售/下架/赠品专用 SKU 不出现在列表（但仍保留在 Redis）；门店 `auth_status != APPROVED` 时 `unitPrice/lineAmount/goodsAmount = null`（防扒价后端脱敏），`wholesalePriceVisible=false`。
 - `POST /api/v1/store/cart/items` — `{ "skuId": 8001, "qty": 2 }`：`qty >= 1`（否则 `400 COMMON_400_001`）；校验 SKU 存在/上架/非赠品专用/区域可售（赠品专用 `is_gift_only=1` → `422 PRODUCT_422_004`、不可售 `422 PRODUCT_422_001`、下架 `409 PRODUCT_409_001`、不存在 `404 PRODUCT_404_001`）；同 SKU 数量以 Redis **`HINCRBY` 原子累加**（并发不丢箱数），单 SKU 购物车总箱数上限 `9999`，超限原子回滚后返回 `400 COMMON_400_001`。
-- `PUT /api/v1/store/cart/items/{skuId}` — `{ "qty": 5 }`：直接设置数量（`1 <= qty <= 9999`，否则 `400 COMMON_400_001`）；不在购物车 `404 ORDER_404_002`（购物车项不存在）。
+- `PUT /api/v1/store/cart/items/{skuId}` — `{ "qty": 5 }`：直接设置数量（`1 <= qty <= 9999`，否则 `400 COMMON_400_001`）；不在购物车 `404 ORDER_404_002`（购物车项不存在）；写入前复用加购校验（存在/上架/非 `is_gift_only=1`/区域可售），防止写入会被 `GET /cart` 静默丢弃或不可售的脏项。
 - `DELETE /api/v1/store/cart/items/{skuId}` — 删除单项；`DELETE /api/v1/store/cart` — 清空。
 - 鉴权：`@RequireStoreMember`。购物车项不存在错误码：`ORDER_404_002`（购物车项不存在）。
 

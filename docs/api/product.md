@@ -187,7 +187,7 @@
 - 适用主品集合：`main_sku_id IS NULL` → 全部主品明细；否则仅 `sku_id = main_sku_id` 的明细。
 - `BUY_X_GIFT_Y`：`triggerQty = Σ 适用主品 qty`；`triggerQty < threshold_qty` 不生效；倍数 `m = floor(triggerQty / threshold_qty)`；`stackable=true`（`per_tier=1`）→ `giftQty = m × rule.gift_qty`；`stackable=false`（`per_tier=0`）→ `giftQty = rule.gift_qty`（不叠加）；若 `max_gift_qty` 非空取 `min(giftQty, max_gift_qty)`。`triggerThreshold = BigDecimal(threshold_qty)`。
 - `FULL_AMOUNT_GIFT`：`baseAmount = Σ 适用主品 lineAmount`（**实付净额，不含运费**）；`baseAmount < threshold_amount`（恰好达标即 `==` 生效；差 0.01 不达标）不生效；`m = floor(baseAmount / threshold_amount)`；叠加逻辑同上；`triggerThreshold = threshold_amount`。
-- 赠品快照字段：`promoRuleId / ruleType / triggerThreshold / giftSkuId / giftSkuName / giftQty / giftRefPrice`（赠品 SKU 的 `base_price`，两位小数）；赠品 SKU 已删除/下架时该规则跳过并记录告警日志（不中断整单报价）。
+- 赠品快照字段：`promoRuleId / ruleType / triggerThreshold / giftSkuId / giftSkuName / giftQty / giftRefPrice`（赠品 SKU 的 `base_price`，两位小数）；发放前校验赠品 SKU 与所属 SPU 均 `ON_SHELF` 且通过门店区域限售（`SkuAreaRuleEvaluator.isAllowedForSale`），不满足（含已删除/下架/跨区 DENY/未命中 ALLOW 白名单）时跳过该规则并记录 `WARN` 日志（不中断主品正常下单/报价）。
 - 赠品专用 SKU 判定：仅以 `biz_product_sku.is_gift_only = 1`（V5 列）作为「仅赠品」标识，禁止作为普通商品直接购买/报价/下单（`422 PRODUCT_422_004`）；不再根据 `biz_promo_gift_rule.gift_sku_id` 反推拦截，正常在售商品（`is_gift_only=0`）可同时作为主品售卖与赠品发放。
 
 ## 8. 错误码（PRODUCT 段，同步 docs/03）

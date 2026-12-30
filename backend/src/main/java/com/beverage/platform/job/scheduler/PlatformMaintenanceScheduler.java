@@ -1,0 +1,171 @@
+package com.beverage.platform.job.scheduler;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+
+import javax.sql.DataSource;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import com.beverage.platform.customer.facade.CustomerMaintenanceFacade;
+import com.beverage.platform.order.facade.OrderMaintenanceFacade;
+import com.beverage.platform.payment.facade.PaymentCompensationFacade;
+
+/**
+ * 平台维护定时任务（Sprint 1 M4 红队审查 BLOCKER 修复：落地 job 调度 relay，让支付/退款 Outbox 补偿、
+ * 订单超时关单/自动收货、客户公海回收真正按周期运行）。
+ *
+ * 多实例并发防护：每个任务入口以 MySQL GET_LOCK('job:&lt;name&gt;', 0) 抢锁，抢不到直接跳过本轮；
+ * GET_LOCK 与 RELEASE_LOCK 在同一物理连接上执行并在 finally 中释放，避免死锁与连接泄漏。
+ * 测试环境 app.jobs.enabled=false 关闭调度注解注册，集成测试可直接调用各 run* 方法验证。
+ */
+@Component
+public class PlatformMaintenanceScheduler {
+
+    private static final Logger log = LoggerFactory.getLogger(PlatformMaintenanceScheduler.class);
+
+    public static final String LOCK_PAY_COMPENSATE = "job:payment-compensate";
+    public static final String LOCK_REFUND_COMPENSATE = "job:refund-compensate";
+    public static final String LOCK_LATE_PAY_COMPENSATE = "job:late-payment-refund-compensate";
+    public static final String LOCK_ORDER_TIMEOUT_CANCEL = "job:order-timeout-cancel";
+    public static final String LOCK_ORDER_AUTO_RECEIVE = "job:order-auto-receive";
+    public static final String LOCK_CUSTOMER_PUBLIC_SEA = "job:customer-public-sea-reclaim";
+
+    private final DataSource dataSource;
+    private final PaymentCompensationFacade paymentCompensationFacade;
+    private final OrderMaintenanceFacade orderMaintenanceFacade;
+    private final CustomerMaintenanceFacade customerMaintenanceFacade;
+
+    public PlatformMaintenanceScheduler(DataSource dataSource,
+                                        PaymentCompensationFacade paymentCompensationFacade,
+                                        OrderMaintenanceFacade orderMaintenanceFacade,
+                                        CustomerMaintenanceFacade customerMaintenanceFacade) {
+        this.dataSource = dataSource;
+        this.paymentCompensationFacade = paymentCompensationFacade;
+        this.orderMaintenanceFacade = orderMaintenanceFacade;
+        this.customerMaintenanceFacade = customerMaintenanceFacade;
+    }
+
+    // ---------- 每 2 分钟：PAYING 支付单主动查单补偿 ----------
+
+    @Scheduled(fixedDelayString = "${app.jobs.payment-compensate-ms:120000}",
+            initialDelayString = "${app.jobs.initial-delay-ms:60000}")
+    public void scheduledCompensatePayments() {
+        runCompensatePayments();
+    }
+
+    public boolean runCompensatePayments() {
+        return runWithLock(LOCK_PAY_COMPENSATE,
+                () -> paymentCompensationFacade.compensateStalePayments(LocalDateTime.now()));
+    }
+
+    // ---------- 每 2 分钟：PENDING/PROCESSING 退款单补偿 ----------
+
+    @Scheduled(fixedDelayString = "${app.jobs.refund-compensate-ms:120000}",
+            initialDelayString = "${app.jobs.initial-delay-ms:60000}")
+    public void scheduledCompensateRefunds() {
+        runCompensateRefunds();
+    }
+
+    public boolean runCompensateRefunds() {
+        return runWithLock(LOCK_REFUND_COMPENSATE,
+                () -> paymentCompensationFacade.compensateStaleRefunds(LocalDateTime.now()));
+    }
+
+    // ---------- 每 5 分钟：迟到/异常支付漏建退款单兜底扫描 ----------
+
+    @Scheduled(fixedDelayString = "${app.jobs.late-pay-compensate-ms:300000}",
+            initialDelayString = "${app.jobs.initial-delay-ms:60000}")
+    public void scheduledCompensateLatePaidPayments() {
+        runCompensateLatePaidPayments();
+    }
+
+    public boolean runCompensateLatePaidPayments() {
+        return runWithLock(LOCK_LATE_PAY_COMPENSATE,
+                () -> paymentCompensationFacade.compensateLatePaidPaymentsWithoutRefund());
+    }
+
+    // ---------- 每 1 分钟：订单超时关单 ----------
+
+    @Scheduled(fixedDelayString = "${app.jobs.order-timeout-cancel-ms:60000}",
+            initialDelayString = "${app.jobs.initial-delay-ms:60000}")
+    public void scheduledCancelExpiredOrders() {
+        runCancelExpiredOrders();
+    }
+
+    public boolean runCancelExpiredOrders() {
+        return runWithLock(LOCK_ORDER_TIMEOUT_CANCEL,
+                () -> orderMaintenanceFacade.cancelExpiredOrders(LocalDateTime.now()));
+    }
+
+    // ---------- 每 10 分钟：自动收货 ----------
+
+    @Scheduled(fixedDelayString = "${app.jobs.order-auto-receive-ms:600000}",
+            initialDelayString = "${app.jobs.initial-delay-ms:60000}")
+    public void scheduledAutoReceiveExpiredOrders() {
+        runAutoReceiveExpiredOrders();
+    }
+
+    public boolean runAutoReceiveExpiredOrders() {
+        return runWithLock(LOCK_ORDER_AUTO_RECEIVE,
+                () -> orderMaintenanceFacade.autoReceiveExpiredOrders(LocalDateTime.now()));
+    }
+
+    // ---------- 每日 03:00：客户公海回收 ----------
+
+    @Scheduled(cron = "0 0 3 * * *", zone = "Asia/Shanghai")
+    public void scheduledReclaimPublicSea() {
+        runReclaimPublicSea();
+    }
+
+    public boolean runReclaimPublicSea() {
+        return runWithLock(LOCK_CUSTOMER_PUBLIC_SEA,
+                () -> customerMaintenanceFacade.reclaimExpiredStores(LocalDateTime.now()));
+    }
+
+    /**
+     * MySQL GET_LOCK 互斥执行：同一连接加锁 → 执行任务 → finally RELEASE_LOCK。
+     * @return true 表示抢锁成功并执行了任务；false 表示其他实例持锁/连接失败而跳过本轮
+     */
+    private boolean runWithLock(String lockName, Runnable action) {
+        try (Connection connection = dataSource.getConnection()) {
+            boolean acquired = false;
+            try (PreparedStatement lockStmt = connection.prepareStatement("SELECT GET_LOCK(?, 0)")) {
+                lockStmt.setString(1, lockName);
+                try (ResultSet rs = lockStmt.executeQuery()) {
+                    acquired = rs.next() && rs.getInt(1) == 1;
+                }
+            }
+            if (!acquired) {
+                log.info("scheduled job skipped, lock not acquired lock={}", lockName);
+                return false;
+            }
+            try {
+                action.run();
+            } catch (RuntimeException e) {
+                log.error("scheduled job failed lock={} error={}", lockName, e.getMessage());
+            } finally {
+                try (PreparedStatement releaseStmt = connection.prepareStatement("SELECT RELEASE_LOCK(?)")) {
+                    releaseStmt.setString(1, lockName);
+                    try (ResultSet rs = releaseStmt.executeQuery()) {
+                        if (rs.next()) {
+                            log.debug("scheduled job lock released lock={} result={}", lockName, rs.getInt(1));
+                        }
+                    }
+                } catch (SQLException e) {
+                    log.warn("scheduled job release lock failed lock={}", lockName);
+                }
+            }
+            return true;
+        } catch (SQLException e) {
+            log.error("scheduled job lock connection failed lock={}", lockName);
+            return false;
+        }
+    }
+}

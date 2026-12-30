@@ -123,10 +123,9 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
 3. **金额防线**：微信 `amount.total`（分）与 `biz_payment_record.amount.multiply(100).longValueExact()` **精确相等**；退款回调 `amount.refund`（分）与 `biz_refund_record.refund_amount` 精确相等；支付宝 `total_amount` 与支付单金额精确相等。**差 1 分立即拒绝并抛 `409 PAY_409_003`**，不改变支付单/订单状态，`biz_notify_log` 记 `FAILED`。
 4. **CAS 与幂等（Outbox 保证不丢退款）**：`UPDATE biz_payment_record SET status='SUCCESS', transaction_id=?, notify_time=? WHERE id=? AND status='PAYING'`；`affected==1` 后对 `biz_type=ORDER` 调用 `OrderPaymentFacade.lockOrderForPayment(orderId)` 锁订单行核对最新状态：
    - 订单仍 `WAIT_PAY` 且不存在其他 `SUCCESS/REFUNDED` 支付单 → 调用 `OrderPaymentFacade.markPaid(orderId, channel, amount, transactionId)`（同事务，DB-only）返回 `PROCESSED`；
-   - 订单仍异常处于 `WAIT_PAY` 但已存在其他 `SUCCESS` 支付单 → 告警并拒绝入账（`PAY_409_002`，回滚本笔 CAS）；
-   - 订单已离开 `WAIT_PAY`（已 `CANCELLED`，或已由另一支付单成功支付 / 其他方式支付）→ 该笔为**不同 `payment_no`/`transaction_id` 的真实扣款**：在同一本地事务内幂等落 `biz_refund_record(status='PENDING', idempotent_key='refund:late-pay:{paymentId}', out_refund_no='{paymentNo}:late')`（**按 `payment_id` 单独锁定并核验该支付单自身的累计退款上限**，绝不与该订单下其他支付单混淆）+ 打印 `WARN` 告警（仅 paymentNo/orderStatus/outRefundNo，无敏感明文）+ 返回 `LATE_PAID`；事务提交后由外层事务外发送渠道退款，发送失败/进程崩溃均不丢单（PENDING 退款单已持久化，由补偿服务按同一 `out_refund_no` 重试/查单），渠道回调仍返回成功应答；
-   - `affected==0` 时重读：已 `SUCCESS`/`REFUNDED` 且 `transaction_id` 一致（不一致 `409 PAY_409_001`）按幂等成功**不再调用 markPaid**（若订单为 `CANCELLED` 则幂等补建/复用 outbox 退款单并返回 `LATE_PAID` 重触发退款；已 `REFUNDED` 的重复回调不重复退款）。同一回调重复投递时因 `biz_notify_log` 已 `SUCCESS` 直接幂等返回成功；已持久化的 outbox `PENDING` 退款单由 `compensateStaleRefunds` 以同一 `out_refund_no` 查单/重试完结，绝不换号双退。5 线程并发重复投递同一回调全部返回成功，但 `markPaid` 仅生效 1 次。
-5. **业务路由（`biz_type`）**：`ORDER` → 按 §4.1.4 锁定订单行后路由：订单 `WAIT_PAY` 且无其他成功支付单才调用 `OrderPaymentFacade.markPaid`；订单已离开 `WAIT_PAY`（含另一支付单已成功/已取消）则本笔 `casPaid` 置 `SUCCESS` + 同事务落 PENDING 自动退款单并自动原路退回（不让客户双扣，不影响首笔已付订单）；仅订单仍 `WAIT_PAY` 且已有其他成功支付单时拒绝 `PAY_409_002`。`CREDIT_REPAY` → `CreditRepaymentSpi`（`common.spi`，Sprint 2 `credit` 实现）；**无实现时 fail-closed 抛 `COMMON_400_003` 并回滚**。退款成功且订单处于 `REFUNDING` 时调用 `OrderPaymentFacade.markRefundCompleted(orderId, refundAmount)`。CAS 落败且支付单已 `SUCCESS` 时须核对 `transaction_id` 一致才按幂等成功返回，不一致拒绝。
+   - 异常重复扣款（订单仍处于 `WAIT_PAY` 却已存在其他 `SUCCESS` 支付单，或订单已离开 `WAIT_PAY`：已 `CANCELLED` / 已由另一支付单成功支付 / 其他方式支付）→ 该笔为**不同 `payment_no`/`transaction_id` 的真实扣款，绝不抛异常回滚吞掉已扣款**：在同一本地事务内幂等落 `biz_refund_record(status='PENDING', idempotent_key='refund:late-pay:{paymentId}', out_refund_no='{paymentNo}:late')`（**按 `payment_id` 单独锁定并核验该支付单自身的累计退款上限**，绝不与该订单下其他支付单混淆）+ `WAIT_PAY 且已有其他成功支付单` 分支打印 `ERROR` 告警、其余先离开 `WAIT_PAY` 分支打印 `WARN` 告警（仅 paymentNo/orderStatus/outRefundNo，无敏感明文）+ 返回 `LATE_PAID`；事务提交后由外层事务外发送渠道退款，发送失败/进程崩溃均不丢单（PENDING 退款单已持久化，由补偿服务按同一 `out_refund_no` 重试/查单），渠道回调仍返回成功应答（微信 200 `SUCCESS` / 支付宝 `success`）；
+   - `affected==0` 时重读：已 `SUCCESS`/`REFUNDED` 且 `transaction_id` 一致（不一致 `409 PAY_409_001`）按幂等成功**不再调用 markPaid**（若订单为 `CANCELLED`，或订单仍 `WAIT_PAY` 且已有其他成功支付单，则幂等补建/复用 outbox 退款单并返回 `LATE_PAID` 重触发退款；已 `REFUNDED` 的重复回调不重复退款）。同一回调重复投递时因 `biz_notify_log` 已 `SUCCESS` 直接幂等返回成功；已持久化的 outbox `PENDING` 退款单由 `compensateStaleRefunds` 以同一 `out_refund_no` 查单/重试完结，绝不换号双退。5 线程并发重复投递同一回调全部返回成功，但 `markPaid` 仅生效 1 次。
+5. **业务路由（`biz_type`）**：`ORDER` → 按 §4.1.4 锁定订单行后路由：订单 `WAIT_PAY` 且无其他成功支付单才调用 `OrderPaymentFacade.markPaid`；订单已离开 `WAIT_PAY`（含另一支付单已成功/已取消）或订单仍 `WAIT_PAY` 但已有其他成功支付单（异常重复扣款）时，本笔 `casPaid` 置 `SUCCESS` + 同事务落 PENDING 自动退款单并自动原路退回（不让客户双扣，不影响首笔已付订单；异常分支 `ERROR` 告警，回调仍成功应答）。`CREDIT_REPAY` → `CreditRepaymentSpi`（`common.spi`，Sprint 2 `credit` 实现）；**无实现时 fail-closed 抛 `COMMON_400_003` 并回滚**。退款成功且订单处于 `REFUNDING` 时调用 `OrderPaymentFacade.markRefundCompleted(orderId, refundAmount)`。CAS 落败且支付单已 `SUCCESS` 时须核对 `transaction_id` 一致才按幂等成功返回，不一致拒绝。
 6. 事务边界：网关/验签/解密均在事务外；仅数据库状态流转在事务内。
 
 ### 4.2 `POST /api/v1/payments/notify/wechat` — 微信支付结果通知
@@ -164,19 +163,20 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
 ## 6. 内部服务（供 `OrderRefundTriggerSpi`、Sprint 2 与定时任务调用，不暴露 HTTP）
 
 ### 6.1 `OrderRefundTriggerSpi` 实现（`RefundTriggerSpiImpl`）
-- `triggerRefund(OrderRefundRequest request)`：`idempotentKey = order:instant-refund:{orderId}`（`docs/03 §4` 自助秒退幂等键），`outRefundNo = request.refundBizNo()`（`orderNo:cancel`），`bizType=ORDER_CANCEL`，`refundType=ORIGINAL`，按 `orderId + request.payChannel` 定位原支付单（`SUCCESS/REFUNDED`）。
+- `triggerRefund(OrderRefundRequest request)`：`idempotentKey = order:instant-refund:{orderId}`（`docs/03 §4` 自助秒退幂等键），`outRefundNo = request.refundBizNo()`（`orderNo:cancel`），`bizType=ORDER_CANCEL`，`refundType=ORIGINAL`；按 `orderId + request.payChannel` 查询全部 `SUCCESS/REFUNDED` 支付单：仅一笔直接绑定其 `paymentId`；多笔时严禁 `LIMIT 1` 盲选，按订单快照主渠道 + 实付金额匹配唯一主成功单，仍不唯一则 `ERROR` 告警并拒绝（待人工处理）。
 - 订单取消（主动取消/秒退）事务提交后经 `common.spi.OrderPaymentCancellationHook`（payment 实现）对订单下仍 `PAYING` 的线上支付单尽力调用渠道 `closeOrder`（不在此处改本地状态：渠道关单后由补偿查单置 `CLOSED`；关单前已扣款的迟到回调走 `LATE_PAID` 自动原路退款）。
 - 退款完结回写：`OrderPaymentFacade.markRefundCompleted` 仅在订单状态为 `REFUNDING` 时调用；渠道同步返回 `SUCCESS` 的部分退款仅更新退款单与支付单 `refunded_amount`，不回写非 `REFUNDING` 订单。
 - 事务 1 落/复用 `biz_refund_record(PENDING)` → **事务外**调用 `PayGateway.refund` → 事务 2 更新 `PROCESSING/SUCCESS/FAILED`。
 - 独立通用入口 `RefundService.createRefundAndTrigger(RefundCreateCommand)`：
-  `RefundCreateCommand(orderId, payChannel, idempotentKey, outRefundNo, amount, bizType, refundType, reason)`；供集成测试验证累计超退边界（`409 PAY_409_004`）与后续 Sprint 2 退货退款复用。
+  `RefundCreateCommand(paymentId, orderId, payChannel, idempotentKey, outRefundNo, amount, bizType, refundType, reason)`；`paymentId` **必填**，`RefundTxService.prepareRefund` 以 `SELECT ... FOR UPDATE` 锁定该指定支付单，严格校验 `payment.order_id == orderId`、线上渠道一致、支付单状态 `SUCCESS/REFUNDED` 且非 `OFFLINE_TRANSFER` 后，再按该 `payment_id` 核验累计可退 `refunded_amount + amount <= amount`（`409 PAY_409_004`）；不再按订单盲选支付单。
 
 ### 6.2 `PaymentCompensationService`
 - `int compensatePendingPayments(LocalDateTime now)`：扫描 `status='PAYING' AND update_time <= now - 3min` 的支付单，事务外调用 `queryOrder(outTradeNo)`：
   - `SUCCESS` → 走与回调相同的幂等入账路径（`biz_notify_log` 幂等键 `pay:notify:{channel}:{transactionId}`）：订单仍 `WAIT_PAY` 时进入 `PAID_WAIT_PICK`；订单已 `CANCELLED`/已由其他方式支付时触发迟到支付自动原路退款（`refund:late-pay:{paymentId}`）；
   - `CLOSED` → CAS 置支付单 `CLOSED`（写 `close_time`）；
   - `NOTPAY/PROCESSING` 或查单异常 → 保持 `PAYING` 待下次重试。
-- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、关联订单为 `CANCELLED` 且 **不存在任何 `biz_refund_record(payment_id = p.id)`** 的异常支付单（如 outbox 退款单被误删/历史缺失）：过滤条件（含 `EXISTS biz_order.status='CANCELLED'`）全部下推 SQL 并单批 `LIMIT 200`；幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
+- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、**不存在任何 `biz_refund_record(payment_id = p.id)`**，且满足任一异常：① 关联订单 `CANCELLED`（`EXISTS biz_order.status='CANCELLED'`）；② 同订单存在另一笔更早的 `SUCCESS/REFUNDED` 支付单（`EXISTS biz_payment_record p2 WHERE p2.order_id = p.order_id AND p2.id < p.id`）。过滤条件全部下推 SQL 并单批 `LIMIT 200`；幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
+- 调度入口：`job.scheduler.PlatformMaintenanceScheduler` 通过 `payment.facade.PaymentCompensationFacade` 定时调用 `compensateStalePayments`（每 2 分钟）/ `compensateStaleRefunds`（每 2 分钟）/ `compensateLatePaidPaymentsWithoutRefund`（每 5 分钟），任务入口 MySQL `GET_LOCK('job:<name>', 0)` 多实例互斥并在 `finally` 释放。
 - `int compensateStaleRefunds(LocalDateTime now)`：扫描 `status IN ('PENDING','PROCESSING') AND update_time <= now - 3min` 的退款单（含提交后崩溃未发出的 `PENDING`）：
   - 先 `queryRefund(outRefundNo)`：`SUCCESS` → 幂等完结（累计退款 + `markRefundCompleted`）；`PROCESSING` → 更新为 `PROCESSING`；`CLOSED/ABNORMAL` → `FAILED`；`NOT_FOUND` → 以**相同 `out_refund_no`** 重试 `refund`；
   - 网关异常 → `retry_count + 1`、`last_retry_time=now`、保持原状态，**同一退款单绝不换号重退**。
@@ -197,7 +197,7 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
 |---|---|
 | `PAY_404_001` | 支付单/退款单/原支付单不存在 |
 | `PAY_409_001` | 支付单/退款单/订单状态不允许该操作 |
-| `PAY_409_002` | 语义区分：① 同一支付单重复回调（同 `transaction_id`）→ 幂等返回成功（微信 HTTP 200 `SUCCESS` / 支付宝 `success`），不再重复入账；② 异常重复扣款——订单仍处于 `WAIT_PAY` 却已存在其他 `SUCCESS` 支付单 → 拒绝本笔入账并回滚 CAS、打印 WARN 告警，回调应答失败（微信 HTTP 500 `FAIL` / 支付宝 `failure`）供渠道重试或人工介入；订单已离开 `WAIT_PAY` 的其他真实扣款则走 `LATE_PAID` 自动原路退款并返回成功应答 |
+| `PAY_409_002` | 重复支付回调语义标识（幂等忽略）：同一支付单重复回调（同 `transaction_id`）→ 幂等返回成功不再重复入账；异常重复扣款（订单已离开 `WAIT_PAY`，或订单仍 `WAIT_PAY` 但已有其他 `SUCCESS` 支付单）→ 不再作为对外错误返回，改为本笔 `casPaid` 置 `SUCCESS` + 同事务 outbox `PENDING` 自动原路退款 + `ERROR` 告警，回调仍返回成功应答（微信 200 `SUCCESS` / 支付宝 `success`） |
 | `PAY_409_003` | 回调/查单/退款金额与应付（实付）金额不一致（含差 1 分） |
 | `PAY_409_004` | 累计退款超过原支付单实付金额 / 支付单可退余额不足 |
 | `PAY_409_005` | 对公转账凭证已核销或已驳回（状态不允许）/ 待核销重复提交 |

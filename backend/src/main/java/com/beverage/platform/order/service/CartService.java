@@ -121,20 +121,7 @@ public class CartService {
         }
         StoreContext ctx = storeContextProvider.currentStoreContext();
         StoreProfileInfo profile = requireProfile(ctx.currentStoreId());
-        ProductSkuQueryFacade.ProductSkuBasic basic = productSkuQueryFacade.getSkuBasic(skuId);
-        if (basic == null) {
-            throw new BizException(ProductErrorCode.SKU_NOT_FOUND);
-        }
-        if (!ProductStatus.ON_SHELF.name().equals(basic.skuStatus())
-                || !ProductStatus.ON_SHELF.name().equals(basic.spuStatus())) {
-            throw new BizException(ProductErrorCode.SKU_OFF_SHELF);
-        }
-        if (basic.giftOnly()) {
-            throw new BizException(ProductErrorCode.GIFT_NOT_SELLABLE);
-        }
-        if (!productSkuQueryFacade.isAreaAllowed(skuId, profile.provinceCode(), profile.cityCode())) {
-            throw new BizException(ProductErrorCode.AREA_NOT_ALLOWED);
-        }
+        validateCartSku(skuId, profile);
         if (qty > MAX_QTY_PER_SKU) {
             throw new BizException(CommonErrorCode.BAD_REQUEST,
                     "单 SKU 加购数量不能超过 " + MAX_QTY_PER_SKU);
@@ -162,12 +149,14 @@ public class CartService {
                     "qty 必须在 1 到 " + MAX_QTY_PER_SKU + " 之间");
         }
         StoreContext ctx = storeContextProvider.currentStoreContext();
-        requireProfile(ctx.currentStoreId());
+        StoreProfileInfo profile = requireProfile(ctx.currentStoreId());
         String key = cartKey(ctx.currentStoreId());
         HashOperations<String, Object, Object> hash = stringRedisTemplate.opsForHash();
         if (!Boolean.TRUE.equals(hash.hasKey(key, String.valueOf(skuId)))) {
             throw new BizException(OrderErrorCode.CART_ITEM_NOT_FOUND);
         }
+        // 与加购一致的校验：上架 + 非赠品专用 + 区域可售，防止写入会被 getCart 静默丢弃的脏项
+        validateCartSku(skuId, profile);
         hash.put(key, String.valueOf(skuId), String.valueOf(qty));
         stringRedisTemplate.expire(key, CART_TTL);
         return getCart();
@@ -185,6 +174,23 @@ public class CartService {
     public void clearCart() {
         StoreContext ctx = storeContextProvider.currentStoreContext();
         stringRedisTemplate.delete(cartKey(ctx.currentStoreId()));
+    }
+
+    private void validateCartSku(Long skuId, StoreProfileInfo profile) {
+        ProductSkuQueryFacade.ProductSkuBasic basic = productSkuQueryFacade.getSkuBasic(skuId);
+        if (basic == null) {
+            throw new BizException(ProductErrorCode.SKU_NOT_FOUND);
+        }
+        if (!ProductStatus.ON_SHELF.name().equals(basic.skuStatus())
+                || !ProductStatus.ON_SHELF.name().equals(basic.spuStatus())) {
+            throw new BizException(ProductErrorCode.SKU_OFF_SHELF);
+        }
+        if (basic.giftOnly()) {
+            throw new BizException(ProductErrorCode.GIFT_NOT_SELLABLE);
+        }
+        if (!productSkuQueryFacade.isAreaAllowed(skuId, profile.provinceCode(), profile.cityCode())) {
+            throw new BizException(ProductErrorCode.AREA_NOT_ALLOWED);
+        }
     }
 
     private String cartKey(Long storeId) {

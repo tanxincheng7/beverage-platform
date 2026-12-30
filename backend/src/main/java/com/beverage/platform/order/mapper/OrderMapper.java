@@ -19,11 +19,11 @@ public interface OrderMapper extends BaseMapper<Order> {
             """)
     int incrementPrintCount(@Param("id") Long id);
 
-    /** 改派序号原子 +1（行锁串行化并发改派） */
+    /** 改派序号原子 +1（仅未删除且 PAID_WAIT_PICK 订单；行锁串行化并发改派，调用方须校验 affected == 1） */
     @Update("""
             UPDATE biz_order
                SET reassign_seq = reassign_seq + 1
-             WHERE id = #{id} AND deleted = 0
+             WHERE id = #{id} AND deleted = 0 AND status = 'PAID_WAIT_PICK'
             """)
     int incrementReassignSeq(@Param("id") Long id);
 

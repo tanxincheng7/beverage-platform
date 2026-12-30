@@ -198,6 +198,20 @@ class OrderCartReorderIdorIntegrationTest extends OrderIntegrationTestSupport {
         assertEquals(20, cart.path("items").get(0).path("qty").asInt());
         assertEquals("200.00", cart.path("goodsAmount").asText());
 
+        // updateItem 复用加购校验：赠品专用 / 下架 SKU 不允许写入购物车（防止脏项被 getCart 静默丢弃）
+        jdbcTemplate.update("UPDATE biz_product_sku SET is_gift_only = 1 WHERE id = 8800");
+        HttpResponse<String> updateGiftOnly = putJson("/api/v1/store/cart/items/8800", "{\"qty\":3}", token);
+        assertEquals(422, updateGiftOnly.statusCode(), updateGiftOnly.body());
+        assertEquals("PRODUCT_422_004", parse(updateGiftOnly.body()).path("code").asText());
+        jdbcTemplate.update("UPDATE biz_product_sku SET is_gift_only = 0 WHERE id = 8800");
+        jdbcTemplate.update("UPDATE biz_product_sku SET status = 'OFF_SHELF' WHERE id = 8800");
+        HttpResponse<String> updateOffShelf = putJson("/api/v1/store/cart/items/8800", "{\"qty\":3}", token);
+        assertEquals(409, updateOffShelf.statusCode(), updateOffShelf.body());
+        assertEquals("PRODUCT_409_001", parse(updateOffShelf.body()).path("code").asText());
+        jdbcTemplate.update("UPDATE biz_product_sku SET status = 'ON_SHELF' WHERE id = 8800");
+        assertEquals("20", String.valueOf(stringRedisTemplate.opsForHash().get("cart:" + STORE_A, "8800")),
+                "updateItem 校验失败不得修改购物车数量");
+
         // 上限：PUT 可设到 9999；再 +1 触发 400 并原子回滚，保持 9999；PUT 10000 → 400
         HttpResponse<String> setMax = putJson("/api/v1/store/cart/items/8800", "{\"qty\":9999}", token);
         assertEquals(200, setMax.statusCode(), setMax.body());

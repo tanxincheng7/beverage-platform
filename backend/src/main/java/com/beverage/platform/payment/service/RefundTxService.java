@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.beverage.platform.common.enums.PaymentChannel;
+import com.beverage.platform.common.enums.PaymentStatus;
 import com.beverage.platform.common.enums.RefundBizType;
 import com.beverage.platform.common.enums.RefundStatus;
 import com.beverage.platform.common.enums.RefundType;
@@ -43,21 +44,15 @@ public class RefundTxService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public PreparedRefund prepareRefund(RefundCreateCommand command) {
         validateCommand(command);
+        // 强绑定指定 paymentId：先锁支付单行，再校验归属订单/渠道/状态，防止跨支付单挂错账
+        PaymentRecord lockedPayment = paymentRecordMapper.selectByIdForUpdate(command.paymentId());
+        if (lockedPayment == null) {
+            throw new BizException(PaymentErrorCode.RECORD_NOT_FOUND, "支付单不存在");
+        }
+        validatePaymentForRefund(lockedPayment, command);
         RefundRecord existing = findExisting(command);
         if (existing != null) {
-            PaymentRecord payment = existing.getPaymentId() == null ? null
-                    : paymentRecordMapper.selectById(existing.getPaymentId());
-            return new PreparedRefund(existing, payment);
-        }
-        PaymentRecord payment = locatePaidPayment(command);
-        // 锁定原支付单行：串行化同一支付单的并发退款创建，防止累计超退
-        PaymentRecord lockedPayment = paymentRecordMapper.selectByIdForUpdate(payment.getId());
-        if (lockedPayment == null) {
-            throw new BizException(PaymentErrorCode.RECORD_NOT_FOUND);
-        }
-        existing = findExisting(command);
-        if (existing != null) {
-            return new PreparedRefund(existing, lockedPayment);
+            return existingPrepared(existing, command, lockedPayment);
         }
         BigDecimal amount = PaymentAmounts.scale(command.amount());
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
@@ -95,7 +90,7 @@ public class RefundTxService {
             if (dup == null) {
                 throw new BizException(PaymentErrorCode.STATUS_INVALID);
             }
-            return new PreparedRefund(dup, lockedPayment);
+            return existingPrepared(dup, command, lockedPayment);
         }
         return new PreparedRefund(record, lockedPayment);
     }
@@ -207,28 +202,39 @@ public class RefundTxService {
         return existing;
     }
 
-    private PaymentRecord locatePaidPayment(RefundCreateCommand command) {
-        if (command.orderId() == null) {
-            throw new BizException(CommonErrorCode.BAD_REQUEST, "orderId 不能为空");
+    private PreparedRefund existingPrepared(RefundRecord existing, RefundCreateCommand command,
+                                             PaymentRecord lockedPayment) {
+        if (existing.getPaymentId() == null || !existing.getPaymentId().equals(command.paymentId())) {
+            throw new BizException(PaymentErrorCode.STATUS_INVALID, "退款幂等键与支付单不匹配");
         }
-        PaymentRecord payment;
-        if (command.payChannel() != null && !command.payChannel().isBlank()) {
-            payment = paymentRecordMapper.selectPaidByOrderAndChannel(command.orderId(), command.payChannel());
-        } else {
-            payment = paymentRecordMapper.selectPaidByOrder(command.orderId());
+        return new PreparedRefund(existing, lockedPayment);
+    }
+
+    private void validatePaymentForRefund(PaymentRecord payment, RefundCreateCommand command) {
+        if (!Objects.equals(payment.getOrderId(), command.orderId())) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "支付单与订单不匹配");
         }
-        if (payment == null) {
-            throw new BizException(PaymentErrorCode.RECORD_NOT_FOUND, "原支付单不存在或未支付成功");
+        if (command.payChannel() != null && !command.payChannel().isBlank()
+                && !command.payChannel().equals(payment.getChannel())) {
+            throw new BizException(PaymentErrorCode.CHANNEL_PARAM_INVALID, "支付渠道与支付单不一致");
         }
-        PaymentChannel channel = PaymentChannel.valueOf(payment.getChannel());
-        if (channel == PaymentChannel.OFFLINE_TRANSFER) {
+        if (!PaymentStatus.SUCCESS.name().equals(payment.getStatus())
+                && !PaymentStatus.REFUNDED.name().equals(payment.getStatus())) {
+            throw new BizException(PaymentErrorCode.STATUS_INVALID, "支付单状态不允许退款");
+        }
+        if (PaymentChannel.OFFLINE_TRANSFER.name().equals(payment.getChannel())) {
             throw new BizException(PaymentErrorCode.CHANNEL_PARAM_INVALID, "线下对公转账不支持原路自动退款");
         }
-        return payment;
     }
 
     private void validateCommand(RefundCreateCommand command) {
-        if (command == null || command.idempotentKey() == null || command.idempotentKey().isBlank()
+        if (command == null || command.paymentId() == null) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "paymentId 不能为空");
+        }
+        if (command.orderId() == null) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "orderId 不能为空");
+        }
+        if (command.idempotentKey() == null || command.idempotentKey().isBlank()
                 || command.idempotentKey().length() > 128) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "退款幂等键不合法");
         }
