@@ -31,14 +31,14 @@
 ### 1.2 SPU
 - `GET /api/v1/admin/products/spus?categoryId=&status=&keyword=` — 列表（`keyword` 模糊匹配 `name`/`spu_code`；不传 `status` 返回全部状态，便于后台管理）。
 - `POST /api/v1/admin/products/spus` — `{ "categoryId": 1, "spuCode": "SPU-COLA", "name": "XX 可乐", "brand": "...", "unit": "箱", "spec": "330ml*24", "mainImage": "...", "images": ["a.jpg"], "description": "...", "sort": 0, "status": "OFF_SHELF" }`；`categoryId` 必须存在（`PRODUCT_404_002`）；`spuCode` 冲突 `409 PRODUCT_409_002`；`status` 缺省 `OFF_SHELF`。
-- `PUT /api/v1/admin/products/spus/{id}` — 更新字段（含 `status` 上下架 `ON_SHELF`/`OFF_SHELF`）；不存在 `404 PRODUCT_404_001`。
+- `PUT /api/v1/admin/products/spus/{id}` — 更新字段（含 `status` 上下架 `ON_SHELF`/`OFF_SHELF`）；不存在 `404 PRODUCT_404_001`。**PUT 语义说明**：必填字段必须传；可选字段（`brand/spec/mainImage/images/description` 等）传 `null` 或缺省表示保留原值（当前不支持通过 `null` 清空可空字段）。
 - `POST /api/v1/admin/products/spus/batch-delete` — `{ "ids": [] }`；存在未删除 SKU 引用 → `409 PRODUCT_409_003`。
 
 ### 1.3 整箱 SKU
 - `GET /api/v1/admin/products/skus?spuId=&status=&keyword=`
 - `POST /api/v1/admin/products/skus` — `{ "spuId": 1, "skuCode": "SKU-COLA-330", "name": "XX 可乐 330ml 整箱", "flavor": "原味", "spec": "330ml*24", "boxQty": 24, "basePrice": "36.00", "moq": 1, "mixGroup": "COLA-330", "weight": "13.50", "sort": 0, "status": "OFF_SHELF" }`
   - `basePrice` 必填且 ≥ 0（`BigDecimal`，最多 2 位小数，入库前 `setScale(2, HALF_UP)`）；`boxQty`、`moq` ≥ 1；`spuId` 不存在 `404 PRODUCT_404_001`；`skuCode` 冲突 `409 PRODUCT_409_002`。
-- `PUT /api/v1/admin/products/skus/{id}` — 更新（含上下架 `status`）。
+- `PUT /api/v1/admin/products/skus/{id}` — 更新（含上下架 `status`）；可选字段（`flavor/spec/mixGroup/weight` 等）`null`/缺省表示保留原值（同 SPU PUT 语义）。
 - `POST /api/v1/admin/products/skus/batch-delete` — `{ "ids": [] }`。
 
 ### 1.4 区域限售规则（`biz_sku_area_rule`）
@@ -114,9 +114,10 @@
 
 ### 3.1 `ProductPricingFacade`
 - `PriceQuoteSnapshot calculatePrice(Long storeId, Long skuId, int qty)` / `List<PriceQuoteSnapshot> calculatePrices(Long storeId, List<PurchaseItem> items)`
+  - 入口强制校验：门店不存在 `404 COMMON_404_001`；门店 `auth_status != APPROVED` 直接抛 `400 STORE_400_001`（防扒价兜底，调用方无法绕过）。
   - `PriceQuoteSnapshot`（不可变快照）：`skuId`、`skuName`、`unitPrice`、`priceType`、`matchedRuleId`、`qty`、`lineAmount`（`unitPrice × qty`，`HALF_UP` 2 位）。
   - 校验 SKU 未删除、SKU 与 SPU 均为 `ON_SHELF`（否则 `PRODUCT_404_001` / `PRODUCT_409_001`）；`qty >= 1`。
-- `void validatePurchaseRules(Long storeId, List<PurchaseItem> items)`
+- `void validatePurchaseRules(Long storeId, List<PurchaseItem> items)`（同样强制门店 `APPROVED`，否则 `400 STORE_400_001`）
   - 同一 `skuId` 重复行合并数量；依次校验上架、赠品单独下单（`PRODUCT_422_004`）、区域可售（`PRODUCT_422_001`）、MOQ/混批（`PRODUCT_422_002` / `PRODUCT_422_003`）。
 
 ### 3.2 `PromoGiftFacade`

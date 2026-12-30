@@ -91,7 +91,7 @@ public class PromoGiftFacadeImpl implements PromoGiftFacade {
                 if (baseAmount.compareTo(rule.getThresholdAmount()) < 0) {
                     continue;
                 }
-                int multiple = baseAmount.divideToIntegralValue(rule.getThresholdAmount()).intValue();
+                int multiple = baseAmount.divide(rule.getThresholdAmount(), 0, RoundingMode.FLOOR).intValue();
                 zeroOrGiftQty = stackable ? multiple * rule.getGiftQty() : rule.getGiftQty();
                 triggerThreshold = rule.getThresholdAmount().setScale(2, RoundingMode.HALF_UP);
             } else {

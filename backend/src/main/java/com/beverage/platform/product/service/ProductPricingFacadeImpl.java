@@ -14,6 +14,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.beverage.platform.common.enums.PriceType;
 import com.beverage.platform.common.enums.ProductStatus;
 import com.beverage.platform.common.enums.PromoRuleStatus;
+import com.beverage.platform.common.enums.StoreAuthStatus;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.StoreProfileInfo;
@@ -278,6 +279,10 @@ public class ProductPricingFacadeImpl implements ProductPricingFacade {
         StoreProfileInfo profile = storeId == null ? null : storeProfileProvider.getStoreProfile(storeId);
         if (profile == null) {
             throw new BizException(CommonErrorCode.NOT_FOUND, "门店不存在");
+        }
+        // 防扒价兜底：Facade 调用方（order/sfa 等）不允许绕过门店认证直接取价/校验
+        if (!StoreAuthStatus.APPROVED.name().equals(profile.authStatus())) {
+            throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
         }
         return profile;
     }
