@@ -43,6 +43,26 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV2 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '2' AND success = 1", Integer.class);
         assertEquals(1, countV2, "flyway_schema_history 应存在成功的 V2 记录");
+        Integer countV3 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '3' AND success = 1", Integer.class);
+        assertEquals(1, countV3, "flyway_schema_history 应存在成功的 V3 记录");
+    }
+
+    @Test
+    void v3OrderExtensionColumnsExist() {
+        Integer orderCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_order'
+                   AND column_name IN ('reassign_seq','pick_by','auto_receive_at','print_count','logistics_no',
+                                       'driver_name','driver_plate','delivery_proof_url','share_token')
+                """, Integer.class);
+        assertEquals(9, orderCols, "V3 biz_order 扩展列缺失");
+        Integer indexCount = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_order'
+                   AND index_name IN ('idx_order_auto_receive','idx_order_share_token')
+                """, Integer.class);
+        assertEquals(2, indexCount, "V3 biz_order 索引缺失");
     }
 
     @Test

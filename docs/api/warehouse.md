@@ -16,7 +16,7 @@
   2. 否则**省级通配**（`province_code = ? AND city_code = ''`）：同上排序；
   3. 否则**兜底默认总厂仓**（`is_default = 1 AND status = ENABLED` 且未删除，按 `sort ASC, id ASC` 取第一个）；
   4. 仍无 → `409 WAREHOUSE_409_001`。
-  - `WarehouseInfo(warehouseId, warehouseNo, name, type)`。
+  - `WarehouseInfo(warehouseId, warehouseNo, name, type, status)`（`status` 为 `biz_warehouse.status`：`ENABLED`/`DISABLED`，供调用方校验目标仓是否启用；`getWarehouse` 仅校验存在性，不因停用抛错）。
 - `WarehouseInfo getWarehouse(Long warehouseId)`：不存在/已删除抛 `404 WAREHOUSE_404_001`。
 
 ### 1.2 `WarehouseStockFacade`（原子 CAS + 幂等流水）

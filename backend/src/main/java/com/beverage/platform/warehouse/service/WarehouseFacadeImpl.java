@@ -83,6 +83,7 @@ public class WarehouseFacadeImpl implements WarehouseFacade {
     }
 
     private WarehouseInfo toInfo(Warehouse warehouse) {
-        return new WarehouseInfo(warehouse.getId(), warehouse.getWarehouseNo(), warehouse.getName(), warehouse.getType());
+        return new WarehouseInfo(warehouse.getId(), warehouse.getWarehouseNo(), warehouse.getName(), warehouse.getType(),
+                warehouse.getStatus());
     }
 }

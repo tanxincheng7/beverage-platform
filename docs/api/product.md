@@ -190,3 +190,5 @@
 
 ### 3.3 `ProductSkuQueryFacade`（最小只读 SKU 查询）
 - `void requireSkuExists(Long skuId)`：校验 SKU 存在（未逻辑删除），不存在抛 `404 PRODUCT_404_001`；供 `warehouse` 等模块校验 SKU 存在性（不暴露 product 内部 mapper/entity）。
+
+> 扩展（Task 1.4）：`ProductSkuQueryFacade` 追加 `getSkuBasic(skuId)`（SKU/SPU 基础快照）与 `isAreaAllowed(skuId, provinceCode, cityCode)`（区域可售判定），供 order 购物车/一键再来一单过滤使用。
