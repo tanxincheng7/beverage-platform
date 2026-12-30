@@ -162,9 +162,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         if (fromWarehouseId == null || toWarehouseId == null || fromWarehouseId.equals(toWarehouseId)) {
             throw new BizException(WarehouseErrorCode.SAME_WAREHOUSE);
         }
-        if (bizNo == null || bizNo.isBlank()) {
-            throw new BizException(WarehouseErrorCode.INVALID_PARAM, "bizNo 不能为空");
-        }
+        checkBizNo(bizNo);
         requireWarehouse(fromWarehouseId);
         requireWarehouse(toWarehouseId);
         List<StockItem> merged = mergeCheckedItems(items);
@@ -368,13 +366,33 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         }
     }
 
+    private static final int MAX_IDEMPOTENT_KEY_LENGTH = 128;
+
     private String buildKey(StockLogType logType, String bizNo, Long warehouseId, Long skuId) {
-        return "stock:" + logType.name() + ":" + bizNo + ":" + warehouseId + ":" + skuId;
+        return checkKeyLength("stock:" + logType.name() + ":" + bizNo + ":" + warehouseId + ":" + skuId);
     }
 
     /** 改派换仓独立幂等键命名空间（含 fromWh/toWh），需调用方保证同一订单多次改派时 bizNo 唯一（如 orderNo:seq） */
     private String buildReassignKey(String op, String bizNo, Long fromWarehouseId, Long toWarehouseId, Long skuId) {
-        return "stock:REASSIGN_" + op + ":" + bizNo + ":" + fromWarehouseId + ":" + toWarehouseId + ":" + skuId;
+        return checkKeyLength("stock:REASSIGN_" + op + ":" + bizNo + ":" + fromWarehouseId + ":" + toWarehouseId + ":" + skuId);
+    }
+
+    /** biz_stock_log.biz_no 为 VARCHAR(64)，入口校验避免落到 SQL DataIntegrityViolation */
+    private void checkBizNo(String bizNo) {
+        if (bizNo == null || bizNo.isBlank()) {
+            throw new BizException(WarehouseErrorCode.INVALID_PARAM, "bizNo 不能为空");
+        }
+        if (bizNo.length() > 64) {
+            throw new BizException(WarehouseErrorCode.INVALID_PARAM, "bizNo 不能超过 64 字符");
+        }
+    }
+
+    /** biz_stock_log.idempotent_key 为 VARCHAR(128)，超长在入口处以契约错误码拒绝而非落到 SQL 500 */
+    private String checkKeyLength(String key) {
+        if (key.length() > MAX_IDEMPOTENT_KEY_LENGTH) {
+            throw new BizException(WarehouseErrorCode.INVALID_PARAM, "bizNo 过长，幂等键超过 128 字符");
+        }
+        return key;
     }
 
     private boolean alreadyProcessed(String idempotentKey) {
@@ -410,9 +428,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         if (warehouseId == null || skuId == null) {
             throw new BizException(WarehouseErrorCode.INVALID_PARAM);
         }
-        if (bizNo == null || bizNo.isBlank()) {
-            throw new BizException(WarehouseErrorCode.INVALID_PARAM, "bizNo 不能为空");
-        }
+        checkBizNo(bizNo);
         requireWarehouse(warehouseId);
         productSkuQueryFacade.requireSkuExists(skuId);
     }
@@ -424,9 +440,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     private List<StockItem> validateAndMergeItems(Long warehouseId, List<StockItem> items, String bizNo) {
-        if (bizNo == null || bizNo.isBlank()) {
-            throw new BizException(WarehouseErrorCode.INVALID_PARAM, "bizNo 不能为空");
-        }
+        checkBizNo(bizNo);
         requireWarehouse(warehouseId);
         List<StockItem> merged = mergeCheckedItems(items);
         for (StockItem item : merged) {

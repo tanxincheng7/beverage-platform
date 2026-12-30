@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -55,7 +56,7 @@ public class StockTransferService {
         this.jsonMapper = jsonMapper;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockTransferVo create(TransferCreateRequest req, Long operatorId) {
         if (Objects.equals(req.fromWarehouseId(), req.toWarehouseId())) {
             throw new BizException(WarehouseErrorCode.SAME_WAREHOUSE);
@@ -110,7 +111,7 @@ public class StockTransferService {
     }
 
     /** 调出：WAIT_SHIP → IN_TRANSIT（状态 CAS + 源仓 TRANSFER_OUT，不足则整体回滚） */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockTransferVo ship(Long id, Long operatorId) {
         StockTransfer existing = requireTransfer(id);
         LocalDateTime now = LocalDateTime.now();
@@ -132,7 +133,7 @@ public class StockTransferService {
     }
 
     /** 入库确认：IN_TRANSIT → COMPLETED（状态 CAS + 目标仓 TRANSFER_IN） */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockTransferVo receive(Long id, Long operatorId) {
         StockTransfer existing = requireTransfer(id);
         LocalDateTime now = LocalDateTime.now();
@@ -153,7 +154,7 @@ public class StockTransferService {
     }
 
     /** 取消：仅 WAIT_SHIP → CANCELLED（不动库存；IN_TRANSIT 禁止取消） */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockTransferVo cancel(Long id, Long operatorId) {
         requireTransfer(id);
         int affected = transferMapper.update(null, new LambdaUpdateWrapper<StockTransfer>()

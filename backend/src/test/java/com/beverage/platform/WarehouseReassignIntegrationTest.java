@@ -107,6 +107,12 @@ class WarehouseReassignIntegrationTest extends WarehouseIntegrationTestSupport {
                 "SELECT COUNT(*) FROM biz_stock_log WHERE biz_no = 'ORD-R1:2'", Integer.class);
         assertEquals(4, reassignLogs);
 
+        // bizNo 过长导致幂等键超过 128 字符 → 422 WAREHOUSE_422_001（而非 SQL 500）
+        String longBizNo = "ORDER-NO-" + "X".repeat(80);
+        BizException tooLong = assertThrows(BizException.class,
+                () -> stockFacade.reassignOrderStock(7020L, 7021L, items, longBizNo, op));
+        assertEquals("WAREHOUSE_422_001", tooLong.getErrorCode().code());
+
         // 原仓与目标仓相同 → 422 WAREHOUSE_422_002
         BizException same = assertThrows(BizException.class,
                 () -> stockFacade.reassignOrderStock(7020L, 7020L, items, "ORD-R2", op));

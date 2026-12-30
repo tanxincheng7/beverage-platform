@@ -23,6 +23,7 @@
 - 输入明细 `StockItem(Long skuId, Integer qty)`；所有方法 **`qty > 0`（`adjustStock` 的 `deltaQty != 0`）**，否则 `422 WAREHOUSE_422_001`；`skuId` 不存在经 `ProductSkuQueryFacade` 抛 `404 PRODUCT_404_001`；仓库不存在/已删除 `404 WAREHOUSE_404_001`。
 - 每个 `(warehouseId, skuId)` 库存变更均以**单条条件 `UPDATE`** 完成并校验 `affected == 1`（禁止先 SELECT 再 UPDATE）；行不存在时先 `INSERT IGNORE` 建 0 库存行，再执行条件更新。
 - 全部方法写 `biz_stock_log`（只增不删），**幂等键**：`stock:{logType}:{bizNo}:{warehouseId}:{skuId}`（唯一索引兜底）；改派换仓使用独立命名空间 `stock:REASSIGN_RELEASE:{bizNo}:{fromWh}:{toWh}:{sku}` / `stock:REASSIGN_LOCK:{bizNo}:{fromWh}:{toWh}:{sku}`（**调用方须保证同一订单多次改派时 `bizNo` 唯一，如 `orderNo:reassignSeq`**，同一改派动作重试保持幂等）。
+- `bizNo` 长度上限 `64` 字符（`biz_stock_log.biz_no VARCHAR(64)`，超限 `422 WAREHOUSE_422_001`）；幂等键总长上限 `128` 字符（`biz_stock_log.idempotent_key VARCHAR(128)`）：超限同样抛 `422 WAREHOUSE_422_001`（改派场景建议 `bizNo` ≤ 45 字符，如 `orderNo:reassignSeq`）；调拨服务 `ship/receive/create/cancel` 同样以 `READ_COMMITTED` 事务执行。
 - 幂等语义：同一幂等键**串行**重复调用为 no-op（预查已存在则跳过，不重复扣减/释放/入库）；并发重复调用以 `READ_COMMITTED` 事务执行，条件 UPDATE 失败后会复查流水，已落流水则按幂等成功返回，库存确实不足则返回对应库存错误码；并发撞唯一键时整体回滚返回 `409 WAREHOUSE_409_004`——绝不重复扣减。
 - 库存流水字段口径：`change_qty` = 良品物理库存变动量（正入负出）；`before_qty/after_qty` = 变动前后良品物理库存；锁库/释放/报损隔离不改物理库存时 `change_qty = 0`，操作数量写入 `remark`（如 `qty=3`）；`biz_type` ∈ `ORDER / PURCHASE / RETURN / TRANSFER / ADJUST`；`biz_no` = 调用方业务单号。
 
