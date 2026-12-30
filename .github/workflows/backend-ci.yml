@@ -1,20 +1,16 @@
 name: backend-ci
 
+# 不设置 paths 过滤：确保每一条 PR / 分支推送都会运行同名 backend-test 检查，
+# 这样 main 开启 Required status check「backend-test」时，纯文档或前端 PR 不会永久挂起等待。
 on:
   pull_request:
     branches:
       - main
       - 'sprint/**'
-    paths:
-      - 'backend/**'
-      - '.github/workflows/backend-ci.yml'
   push:
     branches:
       - main
       - 'sprint/**'
-    paths:
-      - 'backend/**'
-      - '.github/workflows/backend-ci.yml'
 
 permissions:
   contents: read

@@ -3,7 +3,6 @@ package com.beverage.platform.auth.controller;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
-import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -13,8 +12,11 @@ import org.springframework.web.bind.annotation.RestController;
 import com.beverage.platform.auth.dto.LoginRequest;
 import com.beverage.platform.auth.dto.LoginVo;
 import com.beverage.platform.auth.dto.SmokeVo;
+import com.beverage.platform.auth.dto.SwitchStoreRequest;
+import com.beverage.platform.auth.facade.StoreAuthFacade;
 import com.beverage.platform.auth.service.AuthService;
 import com.beverage.platform.common.api.ApiResult;
+import com.beverage.platform.common.context.StoreContext;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.session.SaSession;
@@ -29,9 +31,11 @@ import jakarta.validation.Valid;
 public class AuthController {
 
     private final AuthService authService;
+    private final StoreAuthFacade storeAuthFacade;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, StoreAuthFacade storeAuthFacade) {
         this.authService = authService;
+        this.storeAuthFacade = storeAuthFacade;
     }
 
     @Operation(summary = "手机号+密码登录（Sa-Token 会话写 Redis）")
@@ -60,5 +64,17 @@ public class AuthController {
                 new BigDecimal("1234.50"),
                 StpUtil.getTokenValue());
         return ApiResult.ok(vo);
+    }
+
+    @Operation(summary = "切换当前门店（校验启用成员关系，否则 AUTH_403_003）")
+    @PostMapping("/switch-store")
+    public ApiResult<StoreContext> switchStore(@Valid @RequestBody SwitchStoreRequest request) {
+        return ApiResult.ok(storeAuthFacade.switchCurrentStore(request.storeId()));
+    }
+
+    @Operation(summary = "获取当前门店上下文（含 OWNER 权限位）")
+    @GetMapping("/store-context")
+    public ApiResult<StoreContext> storeContext() {
+        return ApiResult.ok(storeAuthFacade.currentStoreContext());
     }
 }

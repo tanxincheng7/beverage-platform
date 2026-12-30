@@ -33,12 +33,16 @@
 | `STORE_STAFF` | 门店店员/家属（`STAFF` 对应角色标识） |
 
 **StoreMemberRole**：`OWNER`、`STAFF`
+**StoreStaffPermission**（`biz_store_member.permissions`，逗号分隔，仅 `STAFF` 生效）：`ORDER_VIEW`（查看订单）、`ORDER_PLACE`（下单）
 **UserStatus**（`sys_user.status`）：`ENABLED`（正常）、`DISABLED`（禁用）、`DELETED`（账号注销）
 **StoreAuthStatus**（`biz_store.auth_status`）：`PENDING`（待审核/未认证，价格脱敏）、`APPROVED`、`REJECTED`
 **StoreStatus**（`biz_store.status`）：`ACTIVE`、`DISABLED`
+**StoreMemberStatus**（`biz_store_member.status`）：`ENABLED`、`DISABLED`
+**CustomerLevel**（`biz_store.customer_level`）：`STANDARD`（默认，预留 VIP/区域等级扩展）
 **NotifyChannel**：`SMS`、`WECHAT_TEMPLATE`、`IN_APP`
 **NotifyStatus**（`biz_notify_log.status`）：`PENDING`、`SUCCESS`、`FAILED`
 **HandoverBizType**（`biz_handover_log.biz_type`）：`STORE`、`ASSISTED_ORDER`、`COMMISSION`、`CREDIT_DEBT`、`ALL`
+**CustomerAuditBizType**（`biz_customer_audit_log.biz_type`）：`RECLAIM_PUBLIC_SEA`（公海回收）、`STORE_AUDIT`（认证审核）、`ASSIGN_SALESMAN`（认领/后台分配归属）、`MEMBER_ADD`（新增子账号）、`MEMBER_UPDATE`（子账号禁用启用/权限位变更）
 
 ### 2.2 商品 / 价格 / 买赠
 
@@ -192,9 +196,18 @@
 | `STORE_400_001` | 门店认证未通过，价格暂不展示 |
 | `STORE_403_001` | 门店归属校验失败 |
 | `STORE_404_001` | 门店不存在 |
+| `STORE_404_002` | 目标用户不存在或已禁用 |
+| `STORE_404_003` | 门店成员不存在 |
 | `STORE_409_001` | 该门店已绑定主账号 |
 | `STORE_409_002` | 跨区域绑定被禁止 |
+| `STORE_409_003` | 门店认证状态不允许该操作 |
+| `STORE_409_004` | 该门店已有归属业务员，不可认领/分配 |
+| `STORE_409_005` | 该用户已是本店成员 |
+| `STORE_409_006` | 门店主账号（OWNER）成员不允许被禁用或修改权限 |
 | `STORE_422_001` | 交接数据校验失败（存在在途订单/待结账单） |
+| `STORE_422_002` | 坐标必须为 gcj02 且经纬度需在合法范围内 |
+| `STORE_422_003` | STAFF 权限位不合法 |
+| `STORE_422_004` | 成员状态值不合法（仅 ENABLED/DISABLED） |
 
 #### PRODUCT
 | 错误码 | 消息 |

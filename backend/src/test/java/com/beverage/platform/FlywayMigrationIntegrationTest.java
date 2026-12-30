@@ -17,8 +17,8 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
             // 系统与权限（7）
             "sys_user", "sys_role", "sys_permission", "sys_user_role", "sys_role_permission",
             "sys_config", "biz_notify_log",
-            // 门店与主子账号（3）
-            "biz_store", "biz_store_member", "biz_handover_log",
+            // 门店与主子账号（4，含 V2 客户审计表）
+            "biz_store", "biz_store_member", "biz_handover_log", "biz_customer_audit_log",
             // 商品价格与库存（15）
             "biz_category", "biz_product_spu", "biz_product_sku", "biz_sku_area_rule",
             "biz_sku_store_price", "biz_sku_tier_region_price", "biz_sku_ladder_price",
@@ -36,15 +36,43 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
             "biz_invoice_title", "biz_invoice_request");
 
     @Test
-    void flywayHistoryContainsSuccessfulV1() {
-        Integer count = jdbcTemplate.queryForObject(
+    void flywayHistoryContainsSuccessfulV1AndV2() {
+        Integer countV1 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '1' AND success = 1", Integer.class);
-        assertEquals(1, count, "flyway_schema_history 应存在成功的 V1 记录");
+        assertEquals(1, countV1, "flyway_schema_history 应存在成功的 V1 记录");
+        Integer countV2 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '2' AND success = 1", Integer.class);
+        assertEquals(1, countV2, "flyway_schema_history 应存在成功的 V2 记录");
+    }
+
+    @Test
+    void v2CustomerExtensionColumnsAndTableExist() {
+        // V2：sys_user.sales_region_code / biz_store_member.permissions / 公海扫描索引 / 审计表
+        Integer userCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'sys_user'
+                   AND column_name = 'sales_region_code' AND is_nullable = 'YES'
+                """, Integer.class);
+        assertEquals(1, userCol, "sys_user.sales_region_code 缺失");
+
+        Integer memberCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_store_member'
+                   AND column_name = 'permissions' AND is_nullable = 'NO'
+                """, Integer.class);
+        assertEquals(1, memberCol, "biz_store_member.permissions 缺失");
+
+        Integer indexCount = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_store'
+                   AND index_name = 'idx_store_salesman_bind_time'
+                """, Integer.class);
+        assertEquals(1, indexCount, "biz_store.idx_store_salesman_bind_time 缺失");
     }
 
     @Test
     void allBusinessTablesCreated() {
-        assertEquals(48, EXPECTED_BUSINESS_TABLES.size(), "契约表数量应为 48");
+        assertEquals(49, EXPECTED_BUSINESS_TABLES.size(), "契约表数量应为 49");
 
         List<String> actual = jdbcTemplate.queryForList(
                 "SELECT table_name FROM information_schema.tables "
@@ -54,8 +82,8 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         for (String table : EXPECTED_BUSINESS_TABLES) {
             assertTrue(actual.contains(table), "缺少表: " + table);
         }
-        // 48 张业务表 + 1 张 flyway_schema_history = 49
-        assertEquals(49, actual.size(), "实际表清单: " + actual);
+        // 49 张业务表 + 1 张 flyway_schema_history = 50
+        assertEquals(50, actual.size(), "实际表清单: " + actual);
     }
 
     @Test
