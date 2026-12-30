@@ -15,8 +15,12 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import tools.jackson.databind.JsonNode;
+import com.beverage.platform.testsupport.PaymentTestEnvironment;
+
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -47,6 +51,12 @@ public abstract class BaseIntegrationTest {
 
     @Autowired
     protected JsonMapper jsonMapper;
+
+    /** 支付协议测试配置：内存动态 RSA 密钥 + WireMock 基址（所有集成测试共享同一上下文与端口） */
+    @DynamicPropertySource
+    static void paymentProperties(DynamicPropertyRegistry registry) {
+        PaymentTestEnvironment.register(registry);
+    }
 
     @BeforeEach
     void seedAuthFixtures() {

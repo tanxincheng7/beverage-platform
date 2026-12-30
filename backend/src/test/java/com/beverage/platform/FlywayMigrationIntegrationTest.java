@@ -46,6 +46,43 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV3 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '3' AND success = 1", Integer.class);
         assertEquals(1, countV3, "flyway_schema_history 应存在成功的 V3 记录");
+        Integer countV4 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '4' AND success = 1", Integer.class);
+        assertEquals(1, countV4, "flyway_schema_history 应存在成功的 V4 记录");
+    }
+
+    @Test
+    void v4PaymentExtensionColumnsAndIndexesExist() {
+        Integer paymentCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_payment_record'
+                   AND column_name IN ('biz_type', 'bank_remark')
+                """, Integer.class);
+        assertEquals(2, paymentCols, "V4 biz_payment_record 扩展列缺失");
+        Integer refundCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_refund_record'
+                   AND column_name IN ('retry_count', 'last_retry_time')
+                """, Integer.class);
+        assertEquals(2, refundCols, "V4 biz_refund_record 扩展列缺失");
+        Integer paymentIndexes = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_payment_record'
+                   AND index_name IN ('idx_payment_out_trade_no', 'idx_payment_status_update')
+                """, Integer.class);
+        assertEquals(2, paymentIndexes, "V4 biz_payment_record 索引缺失");
+        Integer outRefundUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_refund_record'
+                   AND index_name = 'uk_refund_out_refund_no' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, outRefundUnique, "V4 biz_refund_record.out_refund_no 唯一索引缺失");
+        Integer refundScanIndex = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_refund_record'
+                   AND index_name = 'idx_refund_status_update'
+                """, Integer.class);
+        assertEquals(2, refundScanIndex, "V4 biz_refund_record 补偿扫描索引缺失");
     }
 
     @Test

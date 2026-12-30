@@ -29,7 +29,7 @@
 | `WAIT_PAY` | `OrderPaymentFacade.markOfflineVerifying` | `WAIT_PAY`（`offline_verify_status=WAIT_VERIFY`） | 对公回单待财务核销；**超时关单必须跳过此状态** |
 | `WAIT_PAY` | `OrderPaymentFacade.markOfflineVerified`（财务核销） | `PAID_WAIT_PICK` | 写 `offline_verify_status=VERIFIED/offline_verify_time/offline_verify_by/pay_time/paid_amount`；更新 `last_order_at`；此后禁止自助秒退 |
 | `WAIT_OWNER_CONFIRM` | 老板确认赊销 `POST /api/v1/store/orders/{id}/confirm-credit`（仅 `OWNER` + 分享令牌） | `PAID_WAIT_PICK`（**直达，不经 `WAIT_PAY`**） | 记录 `owner_confirm_user_id/time/ip`；事务内调用 `CreditOrderSpi.freezeForConfirm` 二次校验 `status=='NORMAL'` 且额度足额并原子冻结；写 `credit_account_id/credit_frozen_amount`；更新 `last_order_at`；SPI 未实现 → `COMMON_400_003` |
-| `WAIT_PAY` / `WAIT_OWNER_CONFIRM` | 老板取消 / 超时关单 `cancelExpiredOrders` | `CANCELLED` | `cancel_type = USER_CANCEL / TIMEOUT_CANCEL`；释放锁定库存（主品+赠品）；不涉及资金退款；超时关单跳过 `OFFLINE_TRANSFER + WAIT_VERIFY` |
+| `WAIT_PAY` / `WAIT_OWNER_CONFIRM` | 老板取消 / 超时关单 `cancelExpiredOrders` | `CANCELLED` | `cancel_type = USER_CANCEL / TIMEOUT_CANCEL`；释放锁定库存（主品+赠品）；不涉及资金退款；超时关单跳过 `OFFLINE_TRANSFER + WAIT_VERIFY`；**`OFFLINE_TRANSFER + WAIT_VERIFY` 待财务核销期间老板主动取消返回 `409 ORDER_409_001`**（待核销/核销后不可取消，财务驳回 `REJECTED` 后恢复可取消/可超时关单）；取消事务提交后经 `OrderPaymentCancellationHook` 尽力调用渠道 `closeOrder`，若客户仍用既有 prepay 完成支付则由 payment 自动原路退款（订单保持 `CANCELLED`） |
 | `WAIT_OWNER_CONFIRM` | 老板拒绝（同取消接口） | `CANCELLED` | 释放锁定库存 |
 | `PAID_WAIT_PICK` | 仓库开始配货 `POST /api/v1/admin/orders/{id}/start-picking` | `PICKING` | CAS `WHERE status='PAID_WAIT_PICK' AND version=?`，写 `pick_time`/`pick_by`；同操作人重复点击已 `PICKING` 幂等返回 |
 | `PAID_WAIT_PICK` | 老板自助秒退 `POST /api/v1/store/orders/{id}/cancel`（仅 `OWNER`） | 线上支付 → `REFUNDING`；赊销 → `CANCELLED` | `OFFLINE_TRANSFER + VERIFIED` → `409 ORDER_409_003` 硬拦截；线上支付事务内释放锁定库存并**事务外**调用 `OrderRefundTriggerSpi`（无实现则保持 `REFUNDING` 待退款，**禁止自动回滚成 `PAID_WAIT_PICK`/`PICKING`**）；赊销事务内释放库存 + `CreditOrderSpi.releaseFrozen`（无需资金退款） |
@@ -50,16 +50,19 @@
 |---|---|---|
 | `StoreLastOrderUpdater.updateLastOrderAt(storeId, orderTime)` | `customer`（`StoreLastOrderUpdaterImpl`） | 支付成功/赊销确认后更新 `biz_store.last_order_at`（仅当大于原值），供 90 天公海判断 |
 | `CreditOrderSpi`（`freezeForConfirm` / `releaseFrozen` / `onOrderShipped`） | Sprint 2 `credit` 模块；**当前无默认放行实现** | 赊销确认时二次校验 `status=='NORMAL'` 且可用额度足额并原子冻结，返回 `CreditFreezeResult(creditAccountId, frozenAmount)`；取消时释放冻结；出库时按 `shipped_at` 切账。order 通过 `ObjectProvider` 获取：**无实现时赊销确认直接抛 `COMMON_400_003`（暂不支持该操作），严禁静默伪造通过** |
+| `OrderPaymentCancellationHook.onOrderCancelled(orderId)` | Task 1.5 `payment` 模块 | 订单取消事务提交后调用，尽力对仍 `PAYING` 的线上支付单调用渠道 `closeOrder`；严禁在事务内调用，迟到支付由 payment 自动原路退款 |
 | `OrderRefundTriggerSpi.triggerRefund(OrderRefundRequest)` | Task 1.5 `payment` 模块 | 线上支付订单在 `PAID_WAIT_PICK` 自助秒退后，事务提交后触发原路退款；无实现时订单保持 `REFUNDING` 待退款。**禁止在事务内发起任何 HTTP 调用** |
 | `StoreOwnershipProvider.getSalesmanId(storeId)` | `customer`（`StoreOwnershipProviderImpl`） | 模式 A 代下单校验门店归属当前业务员 |
 | `ProductSkuQueryFacade`（扩展最小只读） | `product`（`ProductSkuQueryFacadeImpl`） | `getSkuBasic(skuId)` 商品基础快照；`isAreaAllowed(skuId, provinceCode, cityCode)` 区域可售判定（供购物车/再来一单过滤） |
 
 ### `OrderPaymentFacade`（`order.facade`，供 Task 1.5 `payment` 回调）
 - `OrderPaymentSnapshot getOrderForPayment(Long orderId)` — 订单支付快照（`orderId, orderNo, storeId, status, settlementType, payChannel, offlineVerifyStatus, goodsAmount, freightAmount, totalAmount, paidAmount, lockExpireTime`）；不存在 `404 ORDER_404_001`。
+- `OrderPaymentSnapshot lockOrderForPayment(Long orderId)` — Task 1.5 追加：事务内 `SELECT ... FROM biz_order WHERE id=? FOR UPDATE` 锁定订单行并返回最新快照（不存在 `404 ORDER_404_001`），用于支付发起/回调入账/取消互斥。
 - `void markPaid(Long orderId, String payChannel, BigDecimal paidAmount, String thirdTxnNo)` — 仅 `WAIT_PAY`；金额必须等于 `total_amount`（否则 `409 ORDER_409_005`）；CAS → `PAID_WAIT_PICK`，写 `pay_time/paid_amount/pay_channel`，更新 `last_order_at`；重复调用同状态幂等返回。
 - `void markOfflineVerifying(Long orderId)` — 仅 `WAIT_PAY` 且 `pay_channel=OFFLINE_TRANSFER`；置 `offline_verify_status=WAIT_VERIFY`（幂等）。
 - `void markOfflineVerified(Long orderId, Long operatorId)` — 仅 `WAIT_PAY` 且 `offline_verify_status=WAIT_VERIFY`；CAS → `PAID_WAIT_PICK`，写 `offline_verify_status=VERIFIED/offline_verify_time/offline_verify_by/pay_time/paid_amount`，更新 `last_order_at`。
 - `void markRefundCompleted(Long orderId, BigDecimal refundAmount)` — 仅 `REFUNDING`；CAS → `REFUNDED`，写 `refunded_amount`。
+- `void markOfflineRejected(Long orderId)` — Task 1.5 追加：仅 `WAIT_PAY` 且 `offline_verify_status=WAIT_VERIFY`；CAS 置 `offline_verify_status=REJECTED`（订单仍为 `WAIT_PAY`，可重新提交回单或改用线上支付，恢复可被超时关单/主动取消处理）。
 
 ## 3. 购物车（Redis Hash `cart:{storeId}`，TTL 30 天，归属取服务端当前门店，忽略任何请求中 storeId）
 

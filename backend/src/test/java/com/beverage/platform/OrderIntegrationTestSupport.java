@@ -20,6 +20,13 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     @BeforeEach
     void cleanOrderFixtures() {
+        jdbcTemplate.update("DELETE FROM biz_refund_record");
+        jdbcTemplate.update("DELETE FROM biz_payment_record");
+        jdbcTemplate.update("DELETE FROM biz_notify_log");
+        Set<String> payKeys = stringRedisTemplate.keys("pay:*");
+        if (payKeys != null && !payKeys.isEmpty()) {
+            stringRedisTemplate.delete(payKeys);
+        }
         jdbcTemplate.update("DELETE FROM biz_order_item");
         jdbcTemplate.update("DELETE FROM biz_order");
         jdbcTemplate.update("DELETE FROM biz_store_favorite");
@@ -48,6 +55,13 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     @AfterEach
     void cleanOrderRowsAfterEach() {
+        jdbcTemplate.update("DELETE FROM biz_refund_record");
+        jdbcTemplate.update("DELETE FROM biz_payment_record");
+        jdbcTemplate.update("DELETE FROM biz_notify_log");
+        Set<String> payKeys = stringRedisTemplate.keys("pay:*");
+        if (payKeys != null && !payKeys.isEmpty()) {
+            stringRedisTemplate.delete(payKeys);
+        }
         jdbcTemplate.update("DELETE FROM biz_order_item");
         jdbcTemplate.update("DELETE FROM biz_order");
         Set<String> cartKeys = stringRedisTemplate.keys("cart:*");

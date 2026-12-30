@@ -2,6 +2,7 @@ package com.beverage.platform.order.mapper;
 
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -25,4 +26,8 @@ public interface OrderMapper extends BaseMapper<Order> {
              WHERE id = #{id} AND deleted = 0
             """)
     int incrementReassignSeq(@Param("id") Long id);
+
+    /** 支付发起/入账/取消互斥：锁定订单行读取最新快照（必须在事务内调用） */
+    @Select("SELECT * FROM biz_order WHERE id = #{id} AND deleted = 0 FOR UPDATE")
+    Order selectByIdForUpdate(@Param("id") Long id);
 }

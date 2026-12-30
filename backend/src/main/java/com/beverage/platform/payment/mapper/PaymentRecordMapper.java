@@ -1,0 +1,165 @@
+package com.beverage.platform.payment.mapper;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.beverage.platform.payment.entity.PaymentRecord;
+
+/**
+ * 支付记录 Mapper：所有状态流转均为条件 UPDATE（CAS）并校验 affected == 1；SQL 中的状态字面量与
+ * PaymentStatus/OfflineVerifyStatus 枚举名一一对应（注解 SQL 无法引用非编译期常量）。
+ */
+@Mapper
+public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
+
+    @Select("SELECT * FROM biz_payment_record WHERE id = #{id} FOR UPDATE")
+    PaymentRecord selectByIdForUpdate(@Param("id") Long id);
+
+    @Select("SELECT * FROM biz_payment_record WHERE payment_no = #{paymentNo} LIMIT 1")
+    PaymentRecord selectByPaymentNo(@Param("paymentNo") String paymentNo);
+
+    @Select("SELECT * FROM biz_payment_record WHERE out_trade_no = #{outTradeNo} LIMIT 1")
+    PaymentRecord selectByOutTradeNo(@Param("outTradeNo") String outTradeNo);
+
+    @Select("SELECT * FROM biz_payment_record WHERE idempotent_key = #{key} LIMIT 1")
+    PaymentRecord selectByIdempotentKey(@Param("key") String key);
+
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{orderId} AND status = 'PAYING'
+             ORDER BY id DESC LIMIT 1
+            """)
+    PaymentRecord selectActivePayingByOrder(@Param("orderId") Long orderId);
+
+    /** 兜底补偿：线上渠道已 SUCCESS 但不存在任何退款记录的 ORDER 支付单（迟到支付漏建退款单/人为缺失） */
+    @Select("""
+            SELECT p.* FROM biz_payment_record p
+             WHERE p.biz_type = 'ORDER' AND p.status = 'SUCCESS'
+               AND p.channel IN ('WECHAT_JSAPI', 'WECHAT_APP', 'ALIPAY_APP')
+               AND NOT EXISTS (SELECT 1 FROM biz_refund_record r WHERE r.payment_id = p.id)
+             ORDER BY p.id ASC
+            """)
+    java.util.List<PaymentRecord> selectSuccessOrderPaymentsWithoutRefund();
+
+    /** 同订单已成功入账的其他支付单（防重复扣款第二道防线） */
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{orderId} AND id <> #{excludeId} AND status IN ('SUCCESS', 'REFUNDED')
+             ORDER BY id ASC LIMIT 1
+            """)
+    PaymentRecord selectOtherSuccessByOrder(@Param("orderId") Long orderId, @Param("excludeId") Long excludeId);
+
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{orderId} AND channel = #{channel} AND status = 'PAYING'
+             ORDER BY id DESC LIMIT 1
+            """)
+    PaymentRecord selectActivePaying(@Param("orderId") Long orderId, @Param("channel") String channel);
+
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{orderId} AND channel = #{channel}
+             ORDER BY id DESC LIMIT 1
+            """)
+    PaymentRecord selectLatestByOrderAndChannel(@Param("orderId") Long orderId, @Param("channel") String channel);
+
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{orderId} AND channel = #{channel} AND status IN ('SUCCESS', 'REFUNDED')
+             ORDER BY id DESC LIMIT 1
+            """)
+    PaymentRecord selectPaidByOrderAndChannel(@Param("orderId") Long orderId, @Param("channel") String channel);
+
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{orderId} AND status IN ('SUCCESS', 'REFUNDED')
+             ORDER BY id DESC LIMIT 1
+            """)
+    PaymentRecord selectPaidByOrder(@Param("orderId") Long orderId);
+
+    @Select("SELECT COUNT(*) FROM biz_payment_record WHERE order_id = #{orderId} AND channel = #{channel}")
+    int countByOrderAndChannel(@Param("orderId") Long orderId, @Param("channel") String channel);
+
+    @Update("""
+            UPDATE biz_payment_record
+               SET prepay_id = #{prepayId}, update_time = NOW()
+             WHERE id = #{id} AND status = 'PAYING'
+               AND (prepay_id IS NULL OR prepay_id = #{prepayId})
+            """)
+    int casPrepayId(@Param("id") Long id, @Param("prepayId") String prepayId);
+
+    /** 仅当支付单仍为 PAYING 且尚未回写 prepay_id 时允许置 FAILED（已下发 prepay 的单不得失效） */
+    @Update("""
+            UPDATE biz_payment_record
+               SET status = 'FAILED', update_time = NOW()
+             WHERE id = #{id} AND status = 'PAYING' AND prepay_id IS NULL
+            """)
+    int casPayFailed(@Param("id") Long id);
+
+    @Update("""
+            UPDATE biz_payment_record
+               SET status = 'SUCCESS', transaction_id = #{transactionId}, notify_time = #{notifyTime}, update_time = NOW()
+             WHERE id = #{id} AND status = 'PAYING'
+            """)
+    int casPaid(@Param("id") Long id, @Param("transactionId") String transactionId,
+                @Param("notifyTime") LocalDateTime notifyTime);
+
+    @Update("""
+            UPDATE biz_payment_record
+               SET status = 'CLOSED', close_time = #{closeTime}, update_time = NOW()
+             WHERE id = #{id} AND status = 'PAYING'
+            """)
+    int casClosed(@Param("id") Long id, @Param("closeTime") LocalDateTime closeTime);
+
+    /**
+     * 累计退款 CAS：refunded_amount += amount；累计达到实付金额时置 REFUNDED。
+     * MySQL 单表 UPDATE 赋值按从左到右求值，status 表达式先于 refunded_amount 赋值计算（使用旧值）。
+     */
+    @Update("""
+            UPDATE biz_payment_record
+               SET status = CASE WHEN refunded_amount + #{amount} >= amount THEN 'REFUNDED' ELSE status END,
+                   refunded_amount = refunded_amount + #{amount},
+                   update_time = NOW()
+             WHERE id = #{id} AND status IN ('SUCCESS', 'REFUNDED')
+               AND refunded_amount + #{amount} <= amount
+            """)
+    int applyRefund(@Param("id") Long id, @Param("amount") BigDecimal amount);
+
+    @Update("""
+            UPDATE biz_payment_record
+               SET status = 'PAYING', offline_verify_status = 'WAIT_VERIFY', receipt_urls = #{receiptUrls},
+                   payer_account_name = #{payerAccountName}, payer_account_no_mask = #{payerNoMask},
+                   paid_offline_time = #{paidOfflineTime}, bank_remark = #{bankRemark},
+                   verify_by = NULL, verify_time = NULL, verify_remark = NULL, update_time = NOW()
+             WHERE id = #{id} AND offline_verify_status = 'REJECTED' AND status = 'FAILED'
+            """)
+    int casResubmitOffline(@Param("id") Long id, @Param("receiptUrls") String receiptUrls,
+                           @Param("payerAccountName") String payerAccountName,
+                           @Param("payerNoMask") String payerNoMask,
+                           @Param("paidOfflineTime") LocalDateTime paidOfflineTime,
+                           @Param("bankRemark") String bankRemark);
+
+    @Update("""
+            UPDATE biz_payment_record
+               SET offline_verify_status = 'VERIFIED', status = 'SUCCESS', verify_by = #{operatorId},
+                   verify_time = #{verifyTime}, verify_remark = #{remark}, update_time = NOW()
+             WHERE id = #{id} AND offline_verify_status = 'WAIT_VERIFY' AND status = 'PAYING'
+            """)
+    int casOfflineApprove(@Param("id") Long id, @Param("operatorId") Long operatorId,
+                          @Param("verifyTime") LocalDateTime verifyTime, @Param("remark") String remark);
+
+    @Update("""
+            UPDATE biz_payment_record
+               SET offline_verify_status = 'REJECTED', status = 'FAILED', verify_by = #{operatorId},
+                   verify_time = #{verifyTime}, verify_remark = #{remark}, update_time = NOW()
+             WHERE id = #{id} AND offline_verify_status = 'WAIT_VERIFY' AND status = 'PAYING'
+            """)
+    int casOfflineReject(@Param("id") Long id, @Param("operatorId") Long operatorId,
+                         @Param("verifyTime") LocalDateTime verifyTime, @Param("remark") String remark);
+}
