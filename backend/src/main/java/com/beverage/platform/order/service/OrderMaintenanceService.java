@@ -45,32 +45,36 @@ public class OrderMaintenanceService implements OrderMaintenanceFacade {
         this.cancellationHookProvider = cancellationHookProvider;
     }
 
-    /** 非事务外层：每批 LIMIT 100 拉取到期单，逐单独立短事务自动收货（单笔异常不拖垮整批，避免大事务长锁） */
+    /**
+     * 非事务外层：按 id ASC + id > lastId 游标分批 LIMIT 100 拉取到期单，逐单独立短事务自动收货。
+     * 游标保证即使浅层存在单条永久失败的脏单也不会反复重试并饿死后续到期单；单笔异常不拖垮整批。
+     */
     @Override
     public int autoReceiveExpiredOrders(LocalDateTime now) {
         int received = 0;
+        long lastId = 0L;
         for (int round = 0; round < AUTO_RECEIVE_MAX_ROUNDS; round++) {
             List<Order> batch = orderMapper.selectList(new LambdaQueryWrapper<Order>()
                     .eq(Order::getStatus, OrderStatus.SHIPPED.name())
                     .isNotNull(Order::getAutoReceiveAt)
                     .le(Order::getAutoReceiveAt, now)
+                    .gt(Order::getId, lastId)
                     .orderByAsc(Order::getId)
                     .last("LIMIT " + AUTO_RECEIVE_BATCH_SIZE));
             if (batch.isEmpty()) {
                 break;
             }
-            int progressed = 0;
+            lastId = batch.get(batch.size() - 1).getId();
             for (Order order : batch) {
                 try {
                     if (autoReceiveTxService.autoReceive(order.getId(), now)) {
                         received++;
-                        progressed++;
                     }
                 } catch (RuntimeException e) {
                     log.warn("auto receive failed orderId={} error={}", order.getId(), e.getClass().getSimpleName());
                 }
             }
-            if (batch.size() < AUTO_RECEIVE_BATCH_SIZE || progressed == 0) {
+            if (batch.size() < AUTO_RECEIVE_BATCH_SIZE) {
                 break;
             }
         }

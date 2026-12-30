@@ -9,13 +9,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.beverage.platform.common.enums.OrderStatus;
 import com.beverage.platform.common.enums.PaymentChannel;
 import com.beverage.platform.common.enums.PaymentStatus;
 import com.beverage.platform.common.enums.RefundStatus;
 import com.beverage.platform.common.exception.BizException;
-import com.beverage.platform.order.facade.OrderPaymentFacade;
-import com.beverage.platform.order.facade.OrderPaymentSnapshot;
 import com.beverage.platform.payment.entity.PaymentRecord;
 import com.beverage.platform.payment.facade.PaymentCompensationFacade;
 import com.beverage.platform.payment.entity.RefundRecord;
@@ -53,14 +50,12 @@ public class PaymentCompensationService implements PaymentCompensationFacade {
     private final PaymentRecordTxService paymentRecordTxService;
     private final RefundService refundService;
     private final LatePaymentRefundTrigger latePaymentRefundTrigger;
-    private final OrderPaymentFacade orderPaymentFacade;
 
     public PaymentCompensationService(PaymentRecordMapper paymentRecordMapper, RefundRecordMapper refundRecordMapper,
                                       PaymentGatewayRouter gatewayRouter, PaymentNotifyTxService paymentNotifyTxService,
                                       NotifyLogService notifyLogService, NotifyLogRecorder notifyLogRecorder,
                                       RefundTxService refundTxService, PaymentRecordTxService paymentRecordTxService,
-                                      RefundService refundService, LatePaymentRefundTrigger latePaymentRefundTrigger,
-                                      OrderPaymentFacade orderPaymentFacade) {
+                                      RefundService refundService, LatePaymentRefundTrigger latePaymentRefundTrigger) {
         this.paymentRecordMapper = paymentRecordMapper;
         this.refundRecordMapper = refundRecordMapper;
         this.gatewayRouter = gatewayRouter;
@@ -71,7 +66,6 @@ public class PaymentCompensationService implements PaymentCompensationFacade {
         this.paymentRecordTxService = paymentRecordTxService;
         this.refundService = refundService;
         this.latePaymentRefundTrigger = latePaymentRefundTrigger;
-        this.orderPaymentFacade = orderPaymentFacade;
     }
 
     @Override
@@ -140,23 +134,18 @@ public class PaymentCompensationService implements PaymentCompensationFacade {
     }
 
     /**
-     * 兜底补偿：扫描 biz_type=ORDER、status=SUCCESS、线上渠道、不存在任何退款记录，且满足以下任一异常的支付单：
-     * 关联订单 CANCELED；或同订单已存在另一笔更早的 SUCCESS/REFUNDED 支付单（异常重复扣款，漏建退款单/被误删）。
-     * 幂等补建 PENDING 自动退款单（按 payment_id 核验上限）并推进退款发送。
+     * 兜底补偿：扫描 biz_type=ORDER、status=SUCCESS、线上渠道、不存在任何退款记录，且满足 SQL 严格限定三类安全异常
+     * 的支付单：(a) 订单 CANCELLED；(b) 同订单更早成功支付单的重复扣款；(c) REFUNDING + SELF_INSTANT_REFUND
+     * 超 2 分钟缓冲且仅一笔成功支付单（整单秒退漏建退款单）。幂等补建 PENDING 自动退款单并按 payment_id 核验上限。
+     * 另对“REFUNDING + SELF_INSTANT_REFUND 且 >=2 笔成功支付单且均无完整退款”的歧义单只打 ERROR 告警，绝不盲退。
      */
     @Override
     public int compensateLatePaidPaymentsWithoutRefund() {
+        alertAmbiguousRefundingOrders();
         List<PaymentRecord> candidates = paymentRecordMapper.selectSuccessOrderPaymentsWithoutRefund();
         int handled = 0;
         for (PaymentRecord payment : candidates) {
             try {
-                OrderPaymentSnapshot order = orderPaymentFacade.getOrderForPayment(payment.getOrderId());
-                boolean cancelled = OrderStatus.CANCELLED.name().equals(order.status());
-                boolean duplicateSuccess = paymentRecordMapper.selectOtherSuccessByOrder(
-                        payment.getOrderId(), payment.getId()) != null;
-                if (!cancelled && !duplicateSuccess) {
-                    continue;
-                }
                 RefundRecord refund = refundTxService.ensureLatePaymentRefund(payment);
                 if (refund == null) {
                     continue;
@@ -171,6 +160,39 @@ public class PaymentCompensationService implements PaymentCompensationFacade {
             }
         }
         return handled;
+    }
+
+    /** 只读告警：REFUNDING + SELF_INSTANT_REFUND 且存在 >=2 笔成功/已退款支付单，任一支付单缺少足额成功退款（不盲退） */
+    private void alertAmbiguousRefundingOrders() {
+        List<Long> orderIds;
+        try {
+            orderIds = paymentRecordMapper.selectAmbiguousRefundingOrderIds();
+        } catch (RuntimeException e) {
+            log.warn("scan ambiguous refunding orders failed error={}", RefundService.errorSummary(e));
+            return;
+        }
+        for (Long orderId : orderIds) {
+            try {
+                List<PaymentRecord> payments = paymentRecordMapper.selectSuccessPaymentsByOrder(orderId);
+                boolean missingFullRefund = false;
+                for (PaymentRecord payment : payments) {
+                    boolean fullRefund = payment.getAmount() != null
+                            && refundRecordMapper.countFullSuccessRefund(payment.getId(), payment.getAmount()) > 0;
+                    if (!fullRefund) {
+                        missingFullRefund = true;
+                        break;
+                    }
+                }
+                if (missingFullRefund) {
+                    log.error("ALERT ambiguous refunding order requires manual intervention orderId={} "
+                            + "successPaymentCount={} reason=REFUNDING_SELF_INSTANT_REFUND_MULTI_SUCCESS_PAYMENTS",
+                            orderId, payments.size());
+                }
+            } catch (RuntimeException e) {
+                log.warn("ambiguous refunding order check failed orderId={} error={}",
+                        orderId, RefundService.errorSummary(e));
+            }
+        }
     }
 
     /** 扫描 PENDING/PROCESSING 超 3 分钟的退款单补偿（查单优先，查无则以相同 out_refund_no 重试退款） */
