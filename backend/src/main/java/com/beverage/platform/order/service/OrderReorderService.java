@@ -14,6 +14,7 @@ import com.beverage.platform.common.enums.OrderItemType;
 import com.beverage.platform.common.enums.ProductStatus;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
+import com.beverage.platform.common.policy.WholesalePricePolicy;
 import com.beverage.platform.common.spi.StoreContextProvider;
 import com.beverage.platform.common.spi.StoreProfileInfo;
 import com.beverage.platform.common.spi.StoreProfileProvider;
@@ -21,6 +22,7 @@ import com.beverage.platform.order.dto.ReorderResultVo;
 import com.beverage.platform.order.entity.Order;
 import com.beverage.platform.order.entity.OrderItem;
 import com.beverage.platform.order.error.OrderErrorCode;
+import com.beverage.platform.product.error.ProductErrorCode;
 import com.beverage.platform.product.facade.GiftSnapshot;
 import com.beverage.platform.product.facade.PriceQuoteSnapshot;
 import com.beverage.platform.product.facade.ProductPricingFacade;
@@ -69,6 +71,11 @@ public class OrderReorderService {
         if (profile == null) {
             throw new BizException(CommonErrorCode.NOT_FOUND, "门店不存在");
         }
+        if (!WholesalePricePolicy.canViewWholesalePrice(ctx.storeAuthStatus())
+                || !WholesalePricePolicy.canViewWholesalePrice(profile.authStatus())) {
+            // 防扒价兜底：未认证门店禁止通过再来一单获取实时批发价
+            throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
+        }
         List<OrderItem> items = orderQueryService.loadItems(orderId);
         Map<Long, Integer> valid = new LinkedHashMap<>();
         List<Long> skipped = new ArrayList<>();
@@ -77,7 +84,7 @@ public class OrderReorderService {
                 continue;
             }
             ProductSkuQueryFacade.ProductSkuBasic basic = productSkuQueryFacade.getSkuBasic(item.getSkuId());
-            boolean available = basic != null
+            boolean available = basic != null && !basic.giftOnly()
                     && ProductStatus.ON_SHELF.name().equals(basic.skuStatus())
                     && ProductStatus.ON_SHELF.name().equals(basic.spuStatus())
                     && productSkuQueryFacade.isAreaAllowed(item.getSkuId(), profile.provinceCode(), profile.cityCode());

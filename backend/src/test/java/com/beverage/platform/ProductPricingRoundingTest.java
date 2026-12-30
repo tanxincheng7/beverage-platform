@@ -20,7 +20,6 @@ import com.beverage.platform.product.entity.ProductSpu;
 import com.beverage.platform.product.facade.PriceQuoteSnapshot;
 import com.beverage.platform.product.mapper.ProductSkuMapper;
 import com.beverage.platform.product.mapper.ProductSpuMapper;
-import com.beverage.platform.product.mapper.PromoGiftRuleMapper;
 import com.beverage.platform.product.mapper.SkuLadderPriceMapper;
 import com.beverage.platform.product.mapper.SkuStorePriceMapper;
 import com.beverage.platform.product.mapper.SkuTierRegionPriceMapper;
@@ -39,7 +38,6 @@ class ProductPricingRoundingTest {
         SkuStorePriceMapper storePriceMapper = mock(SkuStorePriceMapper.class);
         SkuTierRegionPriceMapper tierMapper = mock(SkuTierRegionPriceMapper.class);
         SkuLadderPriceMapper ladderMapper = mock(SkuLadderPriceMapper.class);
-        PromoGiftRuleMapper promoMapper = mock(PromoGiftRuleMapper.class);
         StoreProfileProvider profileProvider = mock(StoreProfileProvider.class);
         SkuAreaRuleEvaluator evaluator = mock(SkuAreaRuleEvaluator.class);
 
@@ -62,7 +60,7 @@ class ProductPricingRoundingTest {
                 new StoreProfileInfo(10L, "330000", "330100", "STANDARD", "APPROVED"));
 
         ProductPricingFacadeImpl facade = new ProductPricingFacadeImpl(skuMapper, spuMapper, storePriceMapper,
-                tierMapper, ladderMapper, promoMapper, profileProvider, evaluator);
+                tierMapper, ladderMapper, profileProvider, evaluator);
         PriceQuoteSnapshot snapshot = facade.calculatePrice(10L, 1L, 2);
 
         // 36.005 HALF_UP → 36.01；36.01 × 2 = 72.02（而非 36.005 × 2 = 72.01）

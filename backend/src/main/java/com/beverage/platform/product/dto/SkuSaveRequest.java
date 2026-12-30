@@ -22,5 +22,6 @@ public record SkuSaveRequest(
         @Size(max = 32) String mixGroup,
         @DecimalMin(value = "0.00") @Digits(integer = 8, fraction = 2) BigDecimal weight,
         Integer sort,
-        String status) {
+        String status,
+        Integer isGiftOnly) {
 }

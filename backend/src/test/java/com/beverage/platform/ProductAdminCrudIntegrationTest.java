@@ -51,22 +51,32 @@ class ProductAdminCrudIntegrationTest extends ProductIntegrationTestSupport {
 
         // SKU CRUD（basePrice 归一到两位小数字符串；重复编码 409；上架）
         String skuJson = "{\"spuId\":" + spuId + ",\"skuCode\":\"SKU-ADM-1\",\"name\":\"可乐330整箱\",\"flavor\":\"原味\","
-                + "\"spec\":\"330ml*24\",\"boxQty\":24,\"basePrice\":36.5,\"moq\":2,\"mixGroup\":\"COLA\",\"weight\":13.5}";
+                + "\"spec\":\"330ml*24\",\"boxQty\":24,\"basePrice\":36.5,\"moq\":2,\"mixGroup\":\"COLA\",\"weight\":13.5,"
+                + "\"isGiftOnly\":1}";
         HttpResponse<String> kResp = postJson("/api/v1/admin/products/skus", skuJson, adminToken);
         assertEquals(200, kResp.statusCode(), kResp.body());
         long skuId = parse(kResp.body()).path("data").path("id").asLong();
         assertEquals("36.50", parse(kResp.body()).path("data").path("basePrice").asText());
         assertEquals("OFF_SHELF", parse(kResp.body()).path("data").path("status").asText());
+        assertEquals(1, parse(kResp.body()).path("data").path("isGiftOnly").asInt());
+        // isGiftOnly 仅允许 0/1：非法值 422 PRODUCT_422_005
+        HttpResponse<String> badGiftFlag = postJson("/api/v1/admin/products/skus",
+                skuJson.replace("SKU-ADM-1", "SKU-ADM-BADGIFT").replace("\"isGiftOnly\":1", "\"isGiftOnly\":2"),
+                adminToken);
+        assertEquals(422, badGiftFlag.statusCode(), badGiftFlag.body());
+        assertEquals("PRODUCT_422_005", parse(badGiftFlag.body()).path("code").asText());
         HttpResponse<String> kDup = postJson("/api/v1/admin/products/skus", skuJson, adminToken);
         assertEquals(409, kDup.statusCode(), kDup.body());
         assertEquals("PRODUCT_409_002", parse(kDup.body()).path("code").asText());
         HttpResponse<String> kUpd = putJson("/api/v1/admin/products/skus/" + skuId,
                 skuJson.replace("\"basePrice\":36.5", "\"basePrice\":36.0")
                         .replace("可乐330整箱", "可乐330整箱-上架")
-                        .replace("\"weight\":13.5", "\"weight\":13.5,\"status\":\"ON_SHELF\""), adminToken);
+                        .replace("\"weight\":13.5", "\"weight\":13.5,\"status\":\"ON_SHELF\"")
+                        .replace("\"isGiftOnly\":1", "\"isGiftOnly\":0"), adminToken);
         assertEquals(200, kUpd.statusCode(), kUpd.body());
         assertEquals("ON_SHELF", parse(kUpd.body()).path("data").path("status").asText());
         assertEquals("36.00", parse(kUpd.body()).path("data").path("basePrice").asText());
+        assertEquals(0, parse(kUpd.body()).path("data").path("isGiftOnly").asInt());
 
         // 批量删除（deleteByIds 逻辑删除）：临时 SKU
         String sku2Json = skuJson.replace("SKU-ADM-1", "SKU-ADM-2").replace("可乐330整箱", "可乐临时SKU");

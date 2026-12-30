@@ -29,6 +29,7 @@ public interface ProductSkuQueryFacade {
             String mixGroup,
             BigDecimal basePrice,
             String skuStatus,
-            String spuStatus) {
+            String spuStatus,
+            boolean giftOnly) {
     }
 }

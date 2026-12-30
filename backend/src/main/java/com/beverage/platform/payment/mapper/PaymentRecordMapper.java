@@ -37,13 +37,19 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
             """)
     PaymentRecord selectActivePayingByOrder(@Param("orderId") Long orderId);
 
-    /** 兜底补偿：线上渠道已 SUCCESS 但不存在任何退款记录的 ORDER 支付单（迟到支付漏建退款单/人为缺失） */
+    /**
+     * 兜底补偿：线上渠道已 SUCCESS、关联订单已 CANCELLED 且不存在任何退款记录的 ORDER 支付单
+     * （迟到支付漏建退款单/人为缺失）；过滤条件全部下推 SQL 并限制单批 200 条，避免生产全量加载。
+     */
     @Select("""
             SELECT p.* FROM biz_payment_record p
              WHERE p.biz_type = 'ORDER' AND p.status = 'SUCCESS'
                AND p.channel IN ('WECHAT_JSAPI', 'WECHAT_APP', 'ALIPAY_APP')
+               AND EXISTS (SELECT 1 FROM biz_order o
+                            WHERE o.order_no = p.order_no AND o.status = 'CANCELLED' AND o.deleted = 0)
                AND NOT EXISTS (SELECT 1 FROM biz_refund_record r WHERE r.payment_id = p.id)
              ORDER BY p.id ASC
+             LIMIT 200
             """)
     java.util.List<PaymentRecord> selectSuccessOrderPaymentsWithoutRefund();
 

@@ -1,6 +1,7 @@
 package com.beverage.platform;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
@@ -155,10 +156,12 @@ class ProductPromoGiftIntegrationTest extends ProductIntegrationTestSupport {
         seedData();
         String ownerToken = loginAndGetToken("13900009650");
         String adminToken = loginAndGetToken("13900009651");
+        // Task 1.6：仅 is_gift_only=1 的赠品专用 SKU 禁止单独购买；正常商品兼作赠品不再误伤
+        jdbcTemplate.update("UPDATE biz_product_sku SET is_gift_only = 1 WHERE id = ?", GIFT);
         createRule(adminToken, "{\"name\":\"买5送1\",\"ruleType\":\"BUY_X_GIFT_Y\",\"mainSkuId\":9830,\"giftSkuId\":9835,"
                 + "\"thresholdQty\":5,\"giftQty\":1,\"stackable\":true}");
 
-        // 仅赠品 SKU 单独报价 → 422 PRODUCT_422_004
+        // 仅赠品专用 SKU 单独报价 → 422 PRODUCT_422_004
         HttpResponse<String> onlyGift = postJson("/api/v1/store/products/quote", quoteBody(GIFT, 1), ownerToken);
         assertEquals(422, onlyGift.statusCode(), onlyGift.body());
         assertEquals("PRODUCT_422_004", parse(onlyGift.body()).path("code").asText());
@@ -168,6 +171,54 @@ class ProductPromoGiftIntegrationTest extends ProductIntegrationTestSupport {
                 "{\"items\":[{\"skuId\":9830,\"qty\":5},{\"skuId\":9835,\"qty\":1}]}", ownerToken);
         assertEquals(422, mixed.statusCode(), mixed.body());
         assertEquals("PRODUCT_422_004", parse(mixed.body()).path("code").asText());
+    }
+
+    @Test
+    void normalSkuWithIsGiftOnlyZeroCanBeBrowsedQuotedAndGiftedToItself() throws Exception {
+        seedData();
+        String ownerToken = loginAndGetToken("13900009650");
+        String adminToken = loginAndGetToken("13900009651");
+        // 买 10 箱正常可乐（is_gift_only=0）送 1 箱同款正常可乐：mainSkuId 空=适用全部主品
+        createRule(adminToken, "{\"name\":\"买10送同款\",\"ruleType\":\"BUY_X_GIFT_Y\",\"giftSkuId\":9830,"
+                + "\"thresholdQty\":10,\"giftQty\":1,\"stackable\":false}");
+
+        // ① 正常商品（is_gift_only=0）可正常浏览列表与详情
+        JsonNode listData = parse(get("/api/v1/store/products?keyword=主品A", ownerToken).body()).path("data");
+        boolean found = false;
+        for (JsonNode n : listData) {
+            if (n.path("skuId").asLong() == MAIN_A) {
+                found = true;
+                assertEquals("10.00", n.path("basePrice").asText());
+            }
+        }
+        assertTrue(found, "正常商品兼作赠品后仍应出现在门店商品列表");
+        HttpResponse<String> detail = get("/api/v1/store/products/" + MAIN_A, ownerToken);
+        assertEquals(200, detail.statusCode(), detail.body());
+        assertEquals("10.00", parse(detail.body()).path("data").path("basePrice").asText());
+
+        // ② 可正常报价：买 10 箱送 1 箱同款（giftSkuId == 正常 SKU）
+        JsonNode ten = quoteData(ownerToken, quoteBody(MAIN_A, 10));
+        assertEquals("100.00", ten.path("goodsAmount").asText());
+        assertEquals(1, ten.path("gifts").size());
+        assertEquals(MAIN_A, ten.path("gifts").get(0).path("giftSkuId").asLong());
+        assertEquals("主品A", ten.path("gifts").get(0).path("giftSkuName").asText());
+        assertEquals(1, ten.path("gifts").get(0).path("giftQty").asInt());
+        assertEquals("10.00", ten.path("gifts").get(0).path("giftRefPrice").asText());
+        // 买 1 箱同样可报价（不再因出现在买赠规则 gift_sku_id 被一刀切拦截）
+        JsonNode one = quoteData(ownerToken, quoteBody(MAIN_A, 1));
+        assertEquals("10.00", one.path("goodsAmount").asText());
+        assertEquals(0, one.path("gifts").size());
+
+        // ③ 赠品专用 SKU（is_gift_only=1）仍被拦截：列表过滤/详情/报价 422 PRODUCT_422_004
+        jdbcTemplate.update("UPDATE biz_product_sku SET is_gift_only = 1 WHERE id = ?", GIFT);
+        assertFalse(get("/api/v1/store/products?keyword=赠品饮料", ownerToken).body()
+                .contains("\"skuId\":" + GIFT));
+        HttpResponse<String> detailGift = get("/api/v1/store/products/" + GIFT, ownerToken);
+        assertEquals(422, detailGift.statusCode(), detailGift.body());
+        assertEquals("PRODUCT_422_004", parse(detailGift.body()).path("code").asText());
+        HttpResponse<String> quoteGift = postJson("/api/v1/store/products/quote", quoteBody(GIFT, 1), ownerToken);
+        assertEquals(422, quoteGift.statusCode(), quoteGift.body());
+        assertEquals("PRODUCT_422_004", parse(quoteGift.body()).path("code").asText());
     }
 
     @Test

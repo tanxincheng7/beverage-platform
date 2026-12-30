@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -33,6 +34,26 @@ import com.beverage.platform.product.facade.ProductSkuQueryFacade;
 public class CartService {
 
     private static final Duration CART_TTL = Duration.ofDays(30);
+    /** 单 SKU 购物车数量上限（防极端并发累加/误操作无限加购） */
+    public static final int MAX_QTY_PER_SKU = 9999;
+
+    /**
+     * 购物车原子加购脚本：读当前值 → 超上限直接拒绝（不写 key、不建键）→ 否则累加并刷新 TTL。
+     * 返回新数量；-2 表示将超过单 SKU 上限。
+     */
+    private static final DefaultRedisScript<Long> CART_ADD_SCRIPT = new DefaultRedisScript<>(
+            "local raw = redis.call('HGET', KEYS[1], ARGV[1]) "
+                    + "local current = tonumber(raw or '0') or 0 "
+                    + "if current < 0 then current = 0 end "
+                    + "local qty = tonumber(ARGV[2]) "
+                    + "local max = tonumber(ARGV[3]) "
+                    + "if qty <= 0 then return -1 end "
+                    + "if current + qty > max then return -2 end "
+                    + "local newVal = current + qty "
+                    + "redis.call('HSET', KEYS[1], ARGV[1], tostring(newVal)) "
+                    + "redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4])) "
+                    + "return newVal",
+            Long.class);
 
     private final StringRedisTemplate stringRedisTemplate;
     private final StoreContextProvider storeContextProvider;
@@ -70,7 +91,7 @@ public class CartService {
                 continue;
             }
             ProductSkuQueryFacade.ProductSkuBasic basic = productSkuQueryFacade.getSkuBasic(skuId);
-            if (basic == null
+            if (basic == null || basic.giftOnly()
                     || !ProductStatus.ON_SHELF.name().equals(basic.skuStatus())
                     || !ProductStatus.ON_SHELF.name().equals(basic.spuStatus())) {
                 continue;
@@ -95,6 +116,9 @@ public class CartService {
     }
 
     public CartVo addItem(Long skuId, int qty) {
+        if (qty <= 0) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "qty 必须大于 0");
+        }
         StoreContext ctx = storeContextProvider.currentStoreContext();
         StoreProfileInfo profile = requireProfile(ctx.currentStoreId());
         ProductSkuQueryFacade.ProductSkuBasic basic = productSkuQueryFacade.getSkuBasic(skuId);
@@ -105,19 +129,38 @@ public class CartService {
                 || !ProductStatus.ON_SHELF.name().equals(basic.spuStatus())) {
             throw new BizException(ProductErrorCode.SKU_OFF_SHELF);
         }
+        if (basic.giftOnly()) {
+            throw new BizException(ProductErrorCode.GIFT_NOT_SELLABLE);
+        }
         if (!productSkuQueryFacade.isAreaAllowed(skuId, profile.provinceCode(), profile.cityCode())) {
             throw new BizException(ProductErrorCode.AREA_NOT_ALLOWED);
         }
+        if (qty > MAX_QTY_PER_SKU) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST,
+                    "单 SKU 加购数量不能超过 " + MAX_QTY_PER_SKU);
+        }
         String key = cartKey(ctx.currentStoreId());
-        HashOperations<String, Object, Object> hash = stringRedisTemplate.opsForHash();
-        Object existing = hash.get(key, String.valueOf(skuId));
-        int newQty = parseQty(existing == null ? null : existing.toString()) + qty;
-        hash.put(key, String.valueOf(skuId), String.valueOf(newQty));
-        stringRedisTemplate.expire(key, CART_TTL);
+        // Redis Lua 原子脚本：校验上限 + 累加 + 刷新 TTL 单次原子执行，并发不丢箱数、超限不建键不留脏 field
+        Long total = stringRedisTemplate.execute(CART_ADD_SCRIPT, List.of(key), String.valueOf(skuId),
+                String.valueOf(qty), String.valueOf(MAX_QTY_PER_SKU), String.valueOf(CART_TTL.toSeconds()));
+        if (total == null) {
+            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "购物车数量累加失败");
+        }
+        if (total == -2L || total > MAX_QTY_PER_SKU) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST,
+                    "单 SKU 加购数量不能超过 " + MAX_QTY_PER_SKU);
+        }
+        if (total < 1L) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "qty 必须大于 0");
+        }
         return getCart();
     }
 
     public CartVo updateItem(Long skuId, int qty) {
+        if (qty <= 0 || qty > MAX_QTY_PER_SKU) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST,
+                    "qty 必须在 1 到 " + MAX_QTY_PER_SKU + " 之间");
+        }
         StoreContext ctx = storeContextProvider.currentStoreContext();
         requireProfile(ctx.currentStoreId());
         String key = cartKey(ctx.currentStoreId());

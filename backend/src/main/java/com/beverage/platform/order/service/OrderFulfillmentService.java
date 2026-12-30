@@ -9,6 +9,7 @@ import java.util.Objects;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -75,8 +76,8 @@ public class OrderFulfillmentService {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    /** 开始配货/锁单：PAID_WAIT_PICK → PICKING（version CAS；同操作人重复点击幂等） */
-    @Transactional
+    /** 开始配货/锁单：PAID_WAIT_PICK → PICKING（version CAS；同操作人重复点击幂等；READ_COMMITTED 保证失败复查读最新已提交状态） */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderDetailVo startPicking(Long orderId, Long operatorId) {
         Order order = orderQueryService.requireOrder(orderId);
         if (OrderStatus.PICKING.name().equals(order.getStatus()) && Objects.equals(operatorId, order.getPickBy())) {

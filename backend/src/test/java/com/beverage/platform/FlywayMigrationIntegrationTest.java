@@ -49,6 +49,25 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV4 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '4' AND success = 1", Integer.class);
         assertEquals(1, countV4, "flyway_schema_history 应存在成功的 V4 记录");
+        Integer countV5 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '5' AND success = 1", Integer.class);
+        assertEquals(1, countV5, "flyway_schema_history 应存在成功的 V5 记录");
+    }
+
+    @Test
+    void v5ProductGiftFlagColumnExists() {
+        Integer col = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_product_sku'
+                   AND column_name = 'is_gift_only' AND is_nullable = 'NO' AND column_default = '0'
+                """, Integer.class);
+        assertEquals(1, col, "V5 biz_product_sku.is_gift_only 缺失或非 NOT NULL DEFAULT 0");
+        String dataType = jdbcTemplate.queryForObject("""
+                SELECT data_type FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_product_sku'
+                   AND column_name = 'is_gift_only'
+                """, String.class);
+        assertEquals("tinyint", dataType);
     }
 
     @Test
