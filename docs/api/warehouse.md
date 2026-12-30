@@ -22,7 +22,8 @@
 ### 1.2 `WarehouseStockFacade`（原子 CAS + 幂等流水）
 - 输入明细 `StockItem(Long skuId, Integer qty)`；所有方法 **`qty > 0`（`adjustStock` 的 `deltaQty != 0`）**，否则 `422 WAREHOUSE_422_001`；`skuId` 不存在经 `ProductSkuQueryFacade` 抛 `404 PRODUCT_404_001`；仓库不存在/已删除 `404 WAREHOUSE_404_001`。
 - 每个 `(warehouseId, skuId)` 库存变更均以**单条条件 `UPDATE`** 完成并校验 `affected == 1`（禁止先 SELECT 再 UPDATE）；行不存在时先 `INSERT IGNORE` 建 0 库存行，再执行条件更新。
-- 全部方法写 `biz_stock_log`（只增不删），**幂等键**：`stock:{logType}:{bizNo}:{warehouseId}:{skuId}`（唯一索引兜底）；同一幂等键重复调用为 **幂等 no-op**（预查已存在则跳过，不重复扣减/释放/入库；并发极端撞键由唯一键冲突整体回滚返回 `409 WAREHOUSE_409_004`）。
+- 全部方法写 `biz_stock_log`（只增不删），**幂等键**：`stock:{logType}:{bizNo}:{warehouseId}:{skuId}`（唯一索引兜底）；改派换仓使用独立命名空间 `stock:REASSIGN_RELEASE:{bizNo}:{fromWh}:{toWh}:{sku}` / `stock:REASSIGN_LOCK:{bizNo}:{fromWh}:{toWh}:{sku}`（**调用方须保证同一订单多次改派时 `bizNo` 唯一，如 `orderNo:reassignSeq`**，同一改派动作重试保持幂等）。
+- 幂等语义：同一幂等键**串行**重复调用为 no-op（预查已存在则跳过，不重复扣减/释放/入库）；并发重复调用以 `READ_COMMITTED` 事务执行，条件 UPDATE 失败后会复查流水，已落流水则按幂等成功返回，库存确实不足则返回对应库存错误码；并发撞唯一键时整体回滚返回 `409 WAREHOUSE_409_004`——绝不重复扣减。
 - 库存流水字段口径：`change_qty` = 良品物理库存变动量（正入负出）；`before_qty/after_qty` = 变动前后良品物理库存；锁库/释放/报损隔离不改物理库存时 `change_qty = 0`，操作数量写入 `remark`（如 `qty=3`）；`biz_type` ∈ `ORDER / PURCHASE / RETURN / TRANSFER / ADJUST`；`biz_no` = 调用方业务单号。
 
 | 方法 | 条件 UPDATE 语义 | 流水 log_type | 失败错误码 |
@@ -37,7 +38,7 @@
 | `lockStocks(whId, items, bizNo, operatorId)` 批量 | 合并重复 sku 后按 `skuId ASC` 排序逐条执行上述条件 UPDATE；任一不足整体回滚 | `ORDER_LOCK` | `409 WAREHOUSE_409_002` |
 | `releaseStocks(whId, items, bizNo, operatorId)` 批量 | 按 `skuId ASC` 排序逐条释放 | `ORDER_RELEASE` | `409 WAREHOUSE_409_003` |
 | `deductOutStocks(whId, items, bizNo, operatorId)` 批量 | 按 `skuId ASC` 排序逐条出库 | `ORDER_OUT` | `409 WAREHOUSE_409_003` |
-| `reassignOrderStock(fromWhId, toWhId, items, bizNo, operatorId)` | `fromWhId == toWhId` → `422 WAREHOUSE_422_002`；合并重复 sku 后构造 `(fromWhId, sku, RELEASE)` + `(toWhId, sku, LOCK)` 操作列表，**按 `(warehouseId ASC, skuId ASC)` 确定性排序**逐一执行；任一失败整事务回滚（原仓锁定分毫不差） | `ORDER_RELEASE` / `ORDER_LOCK`（幂等键含仓库ID，互不冲突） | `409 WAREHOUSE_409_002/003`、`422 WAREHOUSE_422_002` |
+| `reassignOrderStock(fromWhId, toWhId, items, bizNo, operatorId)` | `fromWhId == toWhId` → `422 WAREHOUSE_422_002`；合并重复 sku 后构造 `(fromWhId, sku, RELEASE)` + `(toWhId, sku, LOCK)` 操作列表，**按 `(warehouseId ASC, skuId ASC)` 确定性排序**逐一执行；任一失败整事务回滚（原仓锁定分毫不差）；`bizNo` 为本次改派动作唯一单号（如 `orderNo:seq`），支持 A→B→A 循环改派 | `ORDER_RELEASE` / `ORDER_LOCK`（幂等键 `stock:REASSIGN_RELEASE/LOCK:{bizNo}:{fromWh}:{toWh}:{sku}`，与普通锁/释键互不冲突） | `409 WAREHOUSE_409_002/003`、`422 WAREHOUSE_422_002` |
 | `StockSnapshot getStock(whId, skuId)` | 只读查询；无记录 `404 WAREHOUSE_404_002` | — | `404 WAREHOUSE_404_002` |
 
 - 批量/改派排序铁律：所有涉及多个 `(warehouse_id, sku_id)` 的批量操作先按 `(warehouseId ASC, skuId ASC)` 排序后再执行条件更新，规避跨仓/跨 SKU 行锁死锁。
@@ -56,7 +57,7 @@
 
 ### 2.1 仓库档案（写：SUPER_ADMIN/ADMIN；读：SUPER_ADMIN/ADMIN/WAREHOUSE）
 - `GET /api/v1/admin/warehouses?status=&keyword=` — `WarehouseVo[]`（`id, warehouseNo, name, type, provinceCode, cityCode, address, contactName, contactPhone, isDefault, sort, status, createTime, updateTime`）。
-- `POST /api/v1/admin/warehouses` — `{ "warehouseNo": "WH-HZ", "name": "杭州区域仓", "type": "REGION", "provinceCode": "330000", "cityCode": "330100", "address": "...", "contactName": "...", "contactPhone": "...", "isDefault": false, "sort": 1 }`；`type ∈ FACTORY|REGION`（缺省 REGION）；`isDefault=true` 时事务内自动将其他仓库 `is_default` 置 0（全局唯一默认仓）；编号重复 `409 WAREHOUSE_409_007`；默认 `status=ENABLED`。
+- `POST /api/v1/admin/warehouses` — `{ "warehouseNo": "WH-HZ", "name": "杭州区域仓", "type": "REGION", "provinceCode": "330000", "cityCode": "330100", "address": "...", "contactName": "...", "contactPhone": "...", "isDefault": false, "sort": 1 }`；`type ∈ FACTORY|REGION`（缺省 REGION）；`isDefault=true` 时事务内自动将其他仓库 `is_default` 置 0（全局唯一默认仓，**弱保证**：无数据库唯一索引兜底，极端并发写可能出现多个 `is_default=1`，此时 `matchWarehouse` 按 `sort ASC, id ASC` 确定性取首个；建议仅在后台低频配置使用）；编号重复 `409 WAREHOUSE_409_007`；默认 `status=ENABLED`。
 - `PUT /api/v1/admin/warehouses/{id}` — 更新字段/启停（`status ∈ ENABLED|DISABLED`）/默认仓标记；不存在 `404 WAREHOUSE_404_001`。
 - `POST /api/v1/admin/warehouses/batch-delete` — `{ "ids": [] }`；仓库存在覆盖区域或库存记录时拒绝 `409 WAREHOUSE_409_006`；逻辑删除 `deleteByIds`。
 - 覆盖区域：
@@ -79,7 +80,7 @@
 
 ### 2.4 调拨单（三角色）
 - `POST /api/v1/admin/warehouses/transfers` — `{ "fromWarehouseId": 7001, "toWarehouseId": 7002, "items": [{"skuId": 8001, "qty": 5}], "remark": "补货" }`：
-  - `from == to` → `422 WAREHOUSE_422_002`；仓库/SKU 不存在 → `404`；items 为空或 qty<=0 → `422 WAREHOUSE_422_001`；合并重复 sku；
+  - `from == to` → `422 WAREHOUSE_422_002`；仓库/SKU 不存在 → `404`；items 为空或 qty<=0 由 Bean Validation 拦截返回 `400 COMMON_400_001`（服务层另有 `422 WAREHOUSE_422_001` 兜底）；合并重复 sku；
   - 生成 `transfer_no = "TR" + id`，`items` 落 JSON，`total_qty`，`status = WAIT_SHIP`；返回 `StockTransferVo`。
 - `GET /api/v1/admin/warehouses/transfers/{id}` — 详情；不存在 `404 WAREHOUSE_404_003`。
 - `GET /api/v1/admin/warehouses/transfers?status=&fromWarehouseId=&toWarehouseId=&page=1&size=20` — 分页 `PageResultVo<StockTransferVo>`（按 `id DESC`）。

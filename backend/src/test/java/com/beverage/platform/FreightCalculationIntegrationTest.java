@@ -1,6 +1,7 @@
 package com.beverage.platform;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.net.http.HttpResponse;
@@ -91,6 +92,23 @@ class FreightCalculationIntegrationTest extends WarehouseIntegrationTestSupport 
                 "{\"name\":\"固定运费\",\"chargeType\":\"FIXED\",\"baseFee\":15.00}", adminToken);
         assertEquals(200, updated.statusCode(), updated.body());
         assertMoney("15.00", freightFacade.calculateFreight(fixedId, new BigDecimal("10.00"), DeliveryType.OWN_DELIVERY));
+
+        // 清空 regionRules（PUT 传 []）后按基础运费计费（不得残留旧区域规则）
+        HttpResponse<String> clearRegion = putJson("/api/v1/admin/warehouses/freight-templates/" + regionId,
+                "{\"name\":\"区域加价\",\"chargeType\":\"FIXED\",\"baseFee\":10.00,\"regionRules\":[]}", adminToken);
+        assertEquals(200, clearRegion.statusCode(), clearRegion.body());
+        assertMoney("10.00", freightFacade.calculateFreight(regionId, "330000", "330100",
+                new BigDecimal("50.00"), DeliveryType.OWN_DELIVERY));
+        // 清空 freeThreshold（非 BY_AMOUNT 模板）后 DB 置 NULL，响应为 null
+        long fixedWithThresholdId = createTemplate(adminToken,
+                "{\"name\":\"带门槛固定\",\"chargeType\":\"FIXED\",\"baseFee\":9.00,\"freeThreshold\":50.00}");
+        HttpResponse<String> cleared = putJson("/api/v1/admin/warehouses/freight-templates/" + fixedWithThresholdId,
+                "{\"name\":\"带门槛固定\",\"chargeType\":\"FIXED\",\"baseFee\":9.00}", adminToken);
+        assertEquals(200, cleared.statusCode(), cleared.body());
+        assertTrue(parse(cleared.body()).path("data").path("freeThreshold").isNull());
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM biz_freight_template WHERE id = ? AND free_threshold IS NULL",
+                Integer.class, fixedWithThresholdId));
 
         // 列表 + 批量删除后计算 404
         assertEquals(true, get("/api/v1/admin/warehouses/freight-templates", adminToken).body().contains("区域加价"));

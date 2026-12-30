@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.beverage.platform.common.enums.FreightChargeType;
 import com.beverage.platform.common.exception.BizException;
@@ -25,6 +26,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 运费模板后台 CRUD（写操作限 SUPER_ADMIN/ADMIN）。
+ * 更新使用显式 LambdaUpdateWrapper.set：可空字段（free_threshold / region_rules）允许被清空为 NULL，避免 NOT_NULL 策略残留旧值。
  */
 @Service
 public class FreightTemplateService {
@@ -39,6 +41,10 @@ public class FreightTemplateService {
         this.jsonMapper = jsonMapper;
     }
 
+    private record TemplateFields(String name, String chargeType, BigDecimal baseFee, BigDecimal freeThreshold,
+                                  String regionRulesJson, int status) {
+    }
+
     public List<FreightTemplateVo> list() {
         return templateMapper.selectList(new LambdaQueryWrapper<FreightTemplate>().orderByAsc(FreightTemplate::getId))
                 .stream().map(this::toVo).toList();
@@ -46,9 +52,15 @@ public class FreightTemplateService {
 
     @Transactional
     public FreightTemplateVo create(FreightTemplateSaveRequest req, Long operatorId) {
+        TemplateFields fields = validateAndNormalize(req);
         FreightTemplate template = new FreightTemplate();
         template.setId(IdWorker.getId());
-        applyFields(template, req);
+        template.setName(fields.name());
+        template.setChargeType(fields.chargeType());
+        template.setBaseFee(fields.baseFee());
+        template.setFreeThreshold(fields.freeThreshold());
+        template.setRegionRules(fields.regionRulesJson());
+        template.setStatus(fields.status());
         template.setCreateBy(operatorId);
         template.setUpdateBy(operatorId);
         templateMapper.insert(template);
@@ -61,9 +73,19 @@ public class FreightTemplateService {
         if (existing == null) {
             throw new BizException(WarehouseErrorCode.FREIGHT_TEMPLATE_NOT_FOUND);
         }
-        applyFields(existing, req);
-        existing.setUpdateBy(operatorId);
-        templateMapper.updateById(existing);
+        TemplateFields fields = validateAndNormalize(req);
+        int affected = templateMapper.update(null, new LambdaUpdateWrapper<FreightTemplate>()
+                .eq(FreightTemplate::getId, id)
+                .set(FreightTemplate::getName, fields.name())
+                .set(FreightTemplate::getChargeType, fields.chargeType())
+                .set(FreightTemplate::getBaseFee, fields.baseFee())
+                .set(FreightTemplate::getFreeThreshold, fields.freeThreshold())
+                .set(FreightTemplate::getRegionRules, fields.regionRulesJson())
+                .set(FreightTemplate::getStatus, fields.status())
+                .set(FreightTemplate::getUpdateBy, operatorId));
+        if (affected != 1) {
+            throw new BizException(WarehouseErrorCode.FREIGHT_TEMPLATE_NOT_FOUND);
+        }
         return toVo(templateMapper.selectById(id));
     }
 
@@ -76,7 +98,7 @@ public class FreightTemplateService {
         return templateMapper.deleteByIds(distinct);
     }
 
-    private void applyFields(FreightTemplate template, FreightTemplateSaveRequest req) {
+    private TemplateFields validateAndNormalize(FreightTemplateSaveRequest req) {
         FreightChargeType chargeType;
         try {
             chargeType = FreightChargeType.valueOf(req.chargeType().trim());
@@ -117,12 +139,8 @@ public class FreightTemplateService {
         if (status != 0 && status != 1) {
             throw new BizException(WarehouseErrorCode.FREIGHT_TEMPLATE_INVALID, "status 仅支持 0/1");
         }
-        template.setName(req.name().trim());
-        template.setChargeType(chargeType.name());
-        template.setBaseFee(baseFee);
-        template.setFreeThreshold(freeThreshold);
-        template.setRegionRules(normalizedRules == null ? null : jsonMapper.writeValueAsString(normalizedRules));
-        template.setStatus(status);
+        String rulesJson = normalizedRules == null ? null : jsonMapper.writeValueAsString(normalizedRules);
+        return new TemplateFields(req.name().trim(), chargeType.name(), baseFee, freeThreshold, rulesJson, status);
     }
 
     private FreightTemplateVo toVo(FreightTemplate t) {

@@ -8,6 +8,7 @@ import java.util.Map;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -55,11 +56,11 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         this.productSkuQueryFacade = productSkuQueryFacade;
     }
 
-    private record Op(long warehouseId, long skuId, int qty, boolean lockOp) {
+    private record Op(long warehouseId, long skuId, int qty, boolean lockOp, String key) {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockSnapshot purchaseIn(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId, String remark) {
         validateBasic(warehouseId, skuId, qty, bizNo);
         return doIncrease(warehouseId, skuId, qty, bizNo, operatorId, remark,
@@ -67,28 +68,28 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockSnapshot lockStock(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId) {
         validateBasic(warehouseId, skuId, qty, bizNo);
         return doLock(warehouseId, skuId, qty, bizNo, operatorId);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockSnapshot releaseStock(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId) {
         validateBasic(warehouseId, skuId, qty, bizNo);
         return doRelease(warehouseId, skuId, qty, bizNo, operatorId);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockSnapshot deductOut(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId) {
         validateBasic(warehouseId, skuId, qty, bizNo);
         return doDeductOut(warehouseId, skuId, qty, bizNo, operatorId);
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockSnapshot returnGoodIn(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId, String remark) {
         validateBasic(warehouseId, skuId, qty, bizNo);
         return doIncrease(warehouseId, skuId, qty, bizNo, operatorId, remark,
@@ -96,7 +97,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockSnapshot returnScrapIn(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId, String remark) {
         validateBasic(warehouseId, skuId, qty, bizNo);
         return doIncrease(warehouseId, skuId, qty, bizNo, operatorId, remark,
@@ -104,7 +105,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StockSnapshot adjustStock(Long warehouseId, Long skuId, int deltaQty, String bizNo, Long operatorId, String remark) {
         if (deltaQty == 0) {
             throw new BizException(WarehouseErrorCode.INVALID_PARAM, "deltaQty 不能为 0");
@@ -116,6 +117,9 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         }
         int affected = stockMapper.adjustStock(warehouseId, skuId, deltaQty);
         if (affected != 1) {
+            if (alreadyProcessed(key)) {
+                return snapshot(warehouseId, skuId);
+            }
             throw new BizException(WarehouseErrorCode.STOCK_ADJUST_INVALID);
         }
         StockSnapshot after = snapshot(warehouseId, skuId);
@@ -126,7 +130,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void lockStocks(Long warehouseId, List<StockItem> items, String bizNo, Long operatorId) {
         List<StockItem> sorted = validateAndMergeItems(warehouseId, items, bizNo);
         for (StockItem item : sorted) {
@@ -135,7 +139,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void releaseStocks(Long warehouseId, List<StockItem> items, String bizNo, Long operatorId) {
         List<StockItem> sorted = validateAndMergeItems(warehouseId, items, bizNo);
         for (StockItem item : sorted) {
@@ -144,7 +148,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deductOutStocks(Long warehouseId, List<StockItem> items, String bizNo, Long operatorId) {
         List<StockItem> sorted = validateAndMergeItems(warehouseId, items, bizNo);
         for (StockItem item : sorted) {
@@ -153,7 +157,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void reassignOrderStock(Long fromWarehouseId, Long toWarehouseId, List<StockItem> items, String bizNo, Long operatorId) {
         if (fromWarehouseId == null || toWarehouseId == null || fromWarehouseId.equals(toWarehouseId)) {
             throw new BizException(WarehouseErrorCode.SAME_WAREHOUSE);
@@ -169,21 +173,23 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         }
         List<Op> ops = new ArrayList<>();
         for (StockItem item : merged) {
-            ops.add(new Op(fromWarehouseId, item.skuId(), item.qty(), false));
-            ops.add(new Op(toWarehouseId, item.skuId(), item.qty(), true));
+            ops.add(new Op(fromWarehouseId, item.skuId(), item.qty(), false,
+                    buildReassignKey("RELEASE", bizNo, fromWarehouseId, toWarehouseId, item.skuId())));
+            ops.add(new Op(toWarehouseId, item.skuId(), item.qty(), true,
+                    buildReassignKey("LOCK", bizNo, fromWarehouseId, toWarehouseId, item.skuId())));
         }
         ops.sort(Comparator.comparingLong(Op::warehouseId).thenComparingLong(Op::skuId));
         for (Op op : ops) {
             if (op.lockOp()) {
-                doLock(op.warehouseId(), op.skuId(), op.qty(), bizNo, operatorId);
+                doLockWithKey(op.warehouseId(), op.skuId(), op.qty(), bizNo, operatorId, op.key());
             } else {
-                doRelease(op.warehouseId(), op.skuId(), op.qty(), bizNo, operatorId);
+                doReleaseWithKey(op.warehouseId(), op.skuId(), op.qty(), bizNo, operatorId, op.key());
             }
         }
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void transferOut(Long warehouseId, Long skuId, int qty, String transferNo, Long operatorId) {
         validateBasic(warehouseId, skuId, qty, transferNo);
         String key = buildKey(StockLogType.TRANSFER_OUT, transferNo, warehouseId, skuId);
@@ -192,6 +198,9 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         }
         int affected = stockMapper.transferOut(warehouseId, skuId, qty);
         if (affected != 1) {
+            if (alreadyProcessed(key)) {
+                return;
+            }
             throw new BizException(WarehouseErrorCode.STOCK_INSUFFICIENT);
         }
         StockSnapshot after = snapshot(warehouseId, skuId);
@@ -200,7 +209,7 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void transferIn(Long warehouseId, Long skuId, int qty, String transferNo, Long operatorId) {
         validateBasic(warehouseId, skuId, qty, transferNo);
         String key = buildKey(StockLogType.TRANSFER_IN, transferNo, warehouseId, skuId);
@@ -213,6 +222,9 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
             affected = stockMapper.increasePhysicalAndAvailable(warehouseId, skuId, qty);
         }
         if (affected != 1) {
+            if (alreadyProcessed(key)) {
+                return;
+            }
             throw new BizException(WarehouseErrorCode.STOCK_CONCURRENT_CONFLICT);
         }
         StockSnapshot after = snapshot(warehouseId, skuId);
@@ -251,6 +263,9 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
             }
         }
         if (affected != 1) {
+            if (alreadyProcessed(key)) {
+                return snapshot(warehouseId, skuId);
+            }
             throw new BizException(WarehouseErrorCode.STOCK_CONCURRENT_CONFLICT);
         }
         StockSnapshot after = snapshot(warehouseId, skuId);
@@ -266,12 +281,20 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     private StockSnapshot doLock(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId) {
-        String key = buildKey(StockLogType.ORDER_LOCK, bizNo, warehouseId, skuId);
+        return doLockWithKey(warehouseId, skuId, qty, bizNo, operatorId,
+                buildKey(StockLogType.ORDER_LOCK, bizNo, warehouseId, skuId));
+    }
+
+    private StockSnapshot doLockWithKey(Long warehouseId, Long skuId, int qty, String bizNo,
+                                        Long operatorId, String key) {
         if (alreadyProcessed(key)) {
             return snapshot(warehouseId, skuId);
         }
         int affected = stockMapper.lockStock(warehouseId, skuId, qty);
         if (affected != 1) {
+            if (alreadyProcessed(key)) {
+                return snapshot(warehouseId, skuId);
+            }
             throw new BizException(WarehouseErrorCode.STOCK_INSUFFICIENT);
         }
         StockSnapshot after = snapshot(warehouseId, skuId);
@@ -281,12 +304,20 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
     }
 
     private StockSnapshot doRelease(Long warehouseId, Long skuId, int qty, String bizNo, Long operatorId) {
-        String key = buildKey(StockLogType.ORDER_RELEASE, bizNo, warehouseId, skuId);
+        return doReleaseWithKey(warehouseId, skuId, qty, bizNo, operatorId,
+                buildKey(StockLogType.ORDER_RELEASE, bizNo, warehouseId, skuId));
+    }
+
+    private StockSnapshot doReleaseWithKey(Long warehouseId, Long skuId, int qty, String bizNo,
+                                           Long operatorId, String key) {
         if (alreadyProcessed(key)) {
             return snapshot(warehouseId, skuId);
         }
         int affected = stockMapper.releaseStock(warehouseId, skuId, qty);
         if (affected != 1) {
+            if (alreadyProcessed(key)) {
+                return snapshot(warehouseId, skuId);
+            }
             throw new BizException(WarehouseErrorCode.LOCK_NOT_ENOUGH);
         }
         StockSnapshot after = snapshot(warehouseId, skuId);
@@ -302,6 +333,9 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
         }
         int affected = stockMapper.deductOut(warehouseId, skuId, qty);
         if (affected != 1) {
+            if (alreadyProcessed(key)) {
+                return snapshot(warehouseId, skuId);
+            }
             throw new BizException(WarehouseErrorCode.LOCK_NOT_ENOUGH);
         }
         StockSnapshot after = snapshot(warehouseId, skuId);
@@ -336,6 +370,11 @@ public class WarehouseStockFacadeImpl implements WarehouseStockFacade {
 
     private String buildKey(StockLogType logType, String bizNo, Long warehouseId, Long skuId) {
         return "stock:" + logType.name() + ":" + bizNo + ":" + warehouseId + ":" + skuId;
+    }
+
+    /** 改派换仓独立幂等键命名空间（含 fromWh/toWh），需调用方保证同一订单多次改派时 bizNo 唯一（如 orderNo:seq） */
+    private String buildReassignKey(String op, String bizNo, Long fromWarehouseId, Long toWarehouseId, Long skuId) {
+        return "stock:REASSIGN_" + op + ":" + bizNo + ":" + fromWarehouseId + ":" + toWarehouseId + ":" + skuId;
     }
 
     private boolean alreadyProcessed(String idempotentKey) {

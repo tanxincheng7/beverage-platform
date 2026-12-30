@@ -89,6 +89,24 @@ class WarehouseReassignIntegrationTest extends WarehouseIntegrationTestSupport {
         assertEquals(2, releaseLogsAfter);
         assertEquals(2, lockLogsAfter);
 
+        // A→B→A 循环改派（新 bizNo）：使用改派独立幂等命名空间，重新锁回原仓同样生效，不被旧锁库幂等键误判
+        stockFacade.reassignOrderStock(7021L, 7020L, items, "ORD-R1:2", op);
+        assertEquals(6, intField(stockRow(7020, 8020), "locked_qty"));
+        assertEquals(4, intField(stockRow(7020, 8020), "available_qty"));
+        assertEquals(4, intField(stockRow(7020, 8021), "locked_qty"));
+        assertEquals(6, intField(stockRow(7020, 8021), "available_qty"));
+        assertEquals(0, intField(stockRow(7021, 8020), "locked_qty"));
+        assertEquals(5, intField(stockRow(7021, 8020), "available_qty"));
+        assertEquals(0, intField(stockRow(7021, 8021), "locked_qty"));
+        assertEquals(10, intField(stockRow(7021, 8021), "available_qty"));
+        // 同一改派动作重试仍幂等（无新增流水、库存不变）
+        stockFacade.reassignOrderStock(7021L, 7020L, items, "ORD-R1:2", op);
+        assertEquals(6, intField(stockRow(7020, 8020), "locked_qty"));
+        assertEquals(4, intField(stockRow(7020, 8021), "locked_qty"));
+        Integer reassignLogs = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM biz_stock_log WHERE biz_no = 'ORD-R1:2'", Integer.class);
+        assertEquals(4, reassignLogs);
+
         // 原仓与目标仓相同 → 422 WAREHOUSE_422_002
         BizException same = assertThrows(BizException.class,
                 () -> stockFacade.reassignOrderStock(7020L, 7020L, items, "ORD-R2", op));

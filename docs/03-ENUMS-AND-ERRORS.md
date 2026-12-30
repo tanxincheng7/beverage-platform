@@ -357,6 +357,7 @@
 | 提现申请 | `withdraw:{userId}:{requestNo}` | 提现防重复提交 |
 | 定时任务锁 | `job:{jobName}:{bizDate}` | 定时任务当天幂等（如自动收货、逾期锁定） |
 | 拜访打卡 | `visit:{salesmanId}:{storeId}:{punchDate}`（同日同店一次，可配当天多次则加 `:{seq}`） | 打卡防重复 |
+| `biz_stock_log` 库存流水 | `stock:{logType}:{bizNo}:{warehouseId}:{skuId}`；改派换仓专用 `stock:REASSIGN_RELEASE:{bizNo}:{fromWh}:{toWh}:{skuId}` / `stock:REASSIGN_LOCK:{bizNo}:{fromWh}:{toWh}:{skuId}` | 锁库/释放/出库/入库/报损隔离/调拨/盘点调整/改派；**logType 段为大写枚举名（如 `ORDER_LOCK`）**，`bizNo` 在改派场景须为单次改派动作唯一单号（如 `orderNo:reassignSeq`） |
 | 发票申请 | `invoice:{orderIdsHash}` | 同批订单仅可提交一次有效申请 |
 
 **约束**：

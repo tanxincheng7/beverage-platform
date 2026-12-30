@@ -48,6 +48,12 @@ class StockTransferIntegrationTest extends WarehouseIntegrationTestSupport {
         assertEquals(422, sameWh.statusCode(), sameWh.body());
         assertEquals("WAREHOUSE_422_002", parse(sameWh.body()).path("code").asText());
 
+        // items 为空由 Bean Validation 拦截 → 400 COMMON_400_001
+        HttpResponse<String> emptyItems = postJson("/api/v1/admin/warehouses/transfers",
+                "{\"fromWarehouseId\":7030,\"toWarehouseId\":7031,\"items\":[]}", whToken);
+        assertEquals(400, emptyItems.statusCode(), emptyItems.body());
+        assertEquals("COMMON_400_001", parse(emptyItems.body()).path("code").asText());
+
         // 创建 WAIT_SHIP 调拨单
         HttpResponse<String> createdResp = postJson("/api/v1/admin/warehouses/transfers",
                 "{\"fromWarehouseId\":7030,\"toWarehouseId\":7031,\"items\":[{\"skuId\":8030,\"qty\":8}],\"remark\":\"补货\"}",
