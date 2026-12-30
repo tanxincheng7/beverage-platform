@@ -1,0 +1,16 @@
+# 集成测试配置：直连 Docker 隔离测试库 mysql-test（127.0.0.1:3307）与 redis db15
+spring:
+  datasource:
+    url: ${APP_MYSQL_TEST_URL:jdbc:mysql://127.0.0.1:3307/beverage_test?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${APP_MYSQL_USER:root}
+    password: ${APP_MYSQL_TEST_PASSWORD:beverage_test_root_pwd}
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:beverage_redis_pwd}
+      database: 15
+
+logging:
+  level:
+    root: WARN

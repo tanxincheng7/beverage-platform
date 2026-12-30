@@ -1,0 +1,209 @@
+package com.beverage.platform;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * 冒烟项 2：真实 Docker mysql-test（MySQL 8.4）上 Flyway 完整执行 V1__init.sql，
+ * 47 张业务表 + flyway_schema_history 全部建表成功，种子数据与关键唯一键存在。
+ */
+class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
+
+    private static final List<String> EXPECTED_BUSINESS_TABLES = List.of(
+            // 系统与权限（7）
+            "sys_user", "sys_role", "sys_permission", "sys_user_role", "sys_role_permission",
+            "sys_config", "biz_notify_log",
+            // 门店与主子账号（3）
+            "biz_store", "biz_store_member", "biz_handover_log",
+            // 商品价格与库存（15）
+            "biz_category", "biz_product_spu", "biz_product_sku", "biz_sku_area_rule",
+            "biz_sku_store_price", "biz_sku_tier_region_price", "biz_sku_ladder_price",
+            "biz_store_favorite", "biz_promo_gift_rule", "biz_warehouse", "biz_warehouse_coverage",
+            "biz_warehouse_stock", "biz_stock_log", "biz_stock_transfer", "biz_freight_template",
+            // 订单售后支付（8）
+            "biz_order", "biz_order_item", "biz_return_order", "biz_return_item",
+            "biz_return_gift_deduct", "biz_return_gift_debt", "biz_payment_record", "biz_refund_record",
+            // 赊销与预存款（7）
+            "biz_credit_account", "biz_credit_bill", "biz_credit_bill_order", "biz_credit_ledger",
+            "biz_credit_repayment", "biz_prepay_account", "biz_prepay_ledger",
+            // 分销、外勤、发票（8）
+            "biz_dist_relation", "biz_dist_commission_rule", "biz_dist_commission_ledger",
+            "biz_commission_account", "biz_commission_withdraw", "biz_visit_log",
+            "biz_invoice_title", "biz_invoice_request");
+
+    @Test
+    void flywayHistoryContainsSuccessfulV1() {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '1' AND success = 1", Integer.class);
+        assertEquals(1, count, "flyway_schema_history 应存在成功的 V1 记录");
+    }
+
+    @Test
+    void allBusinessTablesCreated() {
+        assertEquals(48, EXPECTED_BUSINESS_TABLES.size(), "契约表数量应为 48");
+
+        List<String> actual = jdbcTemplate.queryForList(
+                "SELECT table_name FROM information_schema.tables "
+                        + "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name",
+                String.class);
+
+        for (String table : EXPECTED_BUSINESS_TABLES) {
+            assertTrue(actual.contains(table), "缺少表: " + table);
+        }
+        // 48 张业务表 + 1 张 flyway_schema_history = 49
+        assertEquals(49, actual.size(), "实际表清单: " + actual);
+    }
+
+    @Test
+    void commissionAccountTableMatchesContract() {
+        // 汇总账户字段与金额精度
+        List<String> cols = jdbcTemplate.queryForList("""
+                SELECT column_name FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_commission_account'
+                """, String.class);
+        assertTrue(cols.containsAll(List.of("id", "user_id", "available_balance", "frozen_withdraw_amount",
+                "total_withdrawn", "version", "updated_at")), "biz_commission_account 列缺失: " + cols);
+
+        String balanceType = jdbcTemplate.queryForObject("""
+                SELECT CONCAT(data_type, '(', numeric_precision, ',', numeric_scale, ')')
+                  FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_commission_account'
+                   AND column_name = 'available_balance'
+                """, String.class);
+        assertEquals("decimal(12,2)", balanceType);
+
+        // user_id 唯一
+        Integer userUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_commission_account'
+                   AND non_unique = 0 AND column_name = 'user_id'
+                """, Integer.class);
+        assertTrue(userUnique != null && userUnique >= 1, "biz_commission_account.user_id 必须唯一");
+
+        // 佣金流水支持 PAYOUT 负数支出：order_id/store_id/level/after_sale_expire_at 必须可空
+        List<String> nullableCols = jdbcTemplate.queryForList("""
+                SELECT column_name FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_dist_commission_ledger'
+                   AND column_name IN ('order_id', 'store_id', 'level', 'after_sale_expire_at')
+                   AND is_nullable = 'YES'
+                """, String.class);
+        assertEquals(4, nullableCols.size(), "PAYOUT 流水所需可空列不完整: " + nullableCols);
+    }
+
+    @Test
+    void statusChannelEnumsAlignedWithDocs() {
+        // sys_user.status 注释包含 DELETED（账号注销），类型 VARCHAR 与 Java UserStatus 一致
+        String userStatusComment = jdbcTemplate.queryForObject("""
+                SELECT column_comment FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'sys_user' AND column_name = 'status'
+                """, String.class);
+        assertTrue(userStatusComment.contains("ENABLED") && userStatusComment.contains("DISABLED")
+                && userStatusComment.contains("DELETED"), userStatusComment);
+
+        // biz_payment_record.channel 仅真实资金渠道，不含 CREDIT
+        String payChannelComment = jdbcTemplate.queryForObject("""
+                SELECT column_comment FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_payment_record' AND column_name = 'channel'
+                """, String.class);
+        assertTrue(payChannelComment.contains("WECHAT_JSAPI") && payChannelComment.contains("OFFLINE_TRANSFER"), payChannelComment);
+        assertTrue(!payChannelComment.contains("OFFLINE_TRANSFER/CREDIT"), "biz_payment_record.channel 不应包含 CREDIT: " + payChannelComment);
+
+        // 自检关键字段存在：manual_frozen / overdue_locked / version
+        List<String> creditAccountCols = jdbcTemplate.queryForList("""
+                SELECT column_name FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_credit_account'
+                   AND column_name IN ('manual_frozen', 'overdue_locked', 'version', 'available_amount', 'frozen_amount')
+                """, String.class);
+        assertEquals(5, creditAccountCols.size(), "biz_credit_account 字段缺失: " + creditAccountCols);
+        Integer versionCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name IN ('biz_order', 'biz_credit_bill')
+                   AND column_name = 'version'
+                """, Integer.class);
+        assertEquals(2, versionCols, "biz_order 与 biz_credit_bill 均须有 version 乐观锁列");
+        Integer ancestorCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_dist_relation'
+                   AND column_name IN ('parent_id', 'ancestor_path', 'depth')
+                """, Integer.class);
+        assertEquals(3, ancestorCols, "biz_dist_relation 须含 parent_id/ancestor_path/depth");
+    }
+
+    @Test
+    void allTablesUseUtf8mb4AndInnoDb() {
+        Integer mismatch = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                 WHERE table_schema = DATABASE()
+                   AND table_name <> 'flyway_schema_history'
+                   AND (engine <> 'InnoDB' OR table_collation NOT LIKE 'utf8mb4%')
+                """, Integer.class);
+        assertEquals(0, mismatch, "所有业务表必须为 InnoDB + utf8mb4");
+    }
+
+    @Test
+    void noFloatOrDoubleColumns() {
+        Integer bad = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE()
+                   AND data_type IN ('float', 'double')
+                """, Integer.class);
+        assertEquals(0, bad, "严禁使用 float/double（金额必须 DECIMAL(12,2)）");
+    }
+
+    @Test
+    void idempotentKeysAreUnique() {
+        Integer tablesWithUniqueIdempotentKey = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT table_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE()
+                   AND column_name = 'idempotent_key'
+                   AND non_unique = 0
+                   AND index_name <> 'PRIMARY'
+                """, Integer.class);
+        assertEquals(12, tablesWithUniqueIdempotentKey, "12 张含 idempotent_key 的表均须有唯一索引");
+    }
+
+    @Test
+    void returnGiftDeductHasUniqueOrderGiftLine() {
+        Integer uniqueComposite = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM (
+                    SELECT index_name
+                      FROM information_schema.statistics
+                     WHERE table_schema = DATABASE()
+                       AND table_name = 'biz_return_gift_deduct'
+                       AND non_unique = 0
+                       AND column_name IN ('order_id', 'gift_line_id')
+                     GROUP BY index_name
+                    HAVING COUNT(*) = 2
+                ) t
+                """, Integer.class);
+        assertTrue(uniqueComposite != null && uniqueComposite >= 1, "biz_return_gift_deduct 必有 UNIQUE(order_id, gift_line_id)");
+    }
+
+    @Test
+    void seedConfigAndRolesMatchContract() {
+        assertEquals("2", jdbcTemplate.queryForObject(
+                "SELECT config_value FROM sys_config WHERE config_key = 'MAX_COMMISSION_LEVEL'", String.class));
+        assertEquals("15", jdbcTemplate.queryForObject(
+                "SELECT config_value FROM sys_config WHERE config_key = 'auto_receive_days'", String.class));
+        assertEquals("90", jdbcTemplate.queryForObject(
+                "SELECT config_value FROM sys_config WHERE config_key = 'customer_public_sea_days'", String.class));
+        assertEquals("15", jdbcTemplate.queryForObject(
+                "SELECT config_value FROM sys_config WHERE config_key = 'repay_day_of_month'", String.class));
+        assertEquals("SHIPPED_AT", jdbcTemplate.queryForObject(
+                "SELECT config_value FROM sys_config WHERE config_key = 'bill_cutoff_basis'", String.class));
+        assertEquals("PROPORTIONAL", jdbcTemplate.queryForObject(
+                "SELECT config_value FROM sys_config WHERE config_key = 'commission_clawback_policy'", String.class));
+        assertEquals(9, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sys_config", Integer.class));
+        // 种子角色恰为 9 个内置角色编码（测试夹具额外插入的角色不参与此断言）
+        List<String> seedRoleCodes = jdbcTemplate.queryForList(
+                "SELECT code FROM sys_role WHERE id <= 9 ORDER BY id", String.class);
+        assertEquals(List.of("SUPER_ADMIN", "ADMIN", "FINANCE", "WAREHOUSE", "SALES_MANAGER",
+                "SALESMAN", "PROMOTER", "STORE_OWNER", "STORE_STAFF"), seedRoleCodes);
+        // 不插入测试垃圾订单数据
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM biz_order", Integer.class));
+    }
+}

@@ -1,0 +1,92 @@
+# ============================================================
+# 饮料 B2B 订货 + SFA + 二级分销 + 赊销系统 —— 本地开发 / 测试依赖
+# 启动：docker compose -f docker/docker-compose.yml up -d mysql-dev mysql-test redis
+# 说明：
+#   - 所有口令均通过环境变量注入，默认值仅为本地占位口令（非真实生产凭据）
+#   - 数据卷使用相对路径 ./data/*，对应仓库 docker/data/（已 gitignore）
+#   - 若需自定义端口 / 口令，可复制根目录 .env.example 为 .env 后修改
+# ============================================================
+name: beverage-platform
+
+services:
+  mysql-dev:
+    image: mysql:8.4
+    container_name: beverage-mysql-dev
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_DEV_ROOT_PASSWORD:-beverage_dev_root_pwd}
+      MYSQL_DATABASE: ${MYSQL_DEV_DATABASE:-beverage_dev}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      - --max_connections=500
+      - --innodb_buffer_pool_size=512M
+    ports:
+      - "127.0.0.1:${MYSQL_DEV_PORT:-3306}:3306"
+    volumes:
+      - ./data/mysql-dev:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks:
+      - beverage-net
+
+  mysql-test:
+    image: mysql:8.4
+    container_name: beverage-mysql-test
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_TEST_ROOT_PASSWORD:-beverage_test_root_pwd}
+      MYSQL_DATABASE: ${MYSQL_TEST_DATABASE:-beverage_test}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      - --max_connections=300
+      - --innodb_buffer_pool_size=256M
+      - --skip-log-bin
+    ports:
+      - "127.0.0.1:${MYSQL_TEST_PORT:-3307}:3306"
+    # 隔离测试库放内存盘，容器重启即清空，避免脏数据累积；仅供 mvn test 真实数据库集成测试使用（严禁 H2）
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks:
+      - beverage-net
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: beverage-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-beverage_redis_pwd}
+      TZ: Asia/Shanghai
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly no --save "" --maxmemory 256mb --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks:
+      - beverage-net
+
+networks:
+  beverage-net:
+    driver: bridge

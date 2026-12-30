@@ -1,0 +1,64 @@
+package com.beverage.platform.auth.controller;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.beverage.platform.auth.dto.LoginRequest;
+import com.beverage.platform.auth.dto.LoginVo;
+import com.beverage.platform.auth.dto.SmokeVo;
+import com.beverage.platform.auth.service.AuthService;
+import com.beverage.platform.common.api.ApiResult;
+
+import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.session.SaSession;
+import cn.dev33.satoken.stp.StpUtil;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+
+@Tag(name = "Auth 认证")
+@RestController
+@RequestMapping("/api/v1/auth")
+public class AuthController {
+
+    private final AuthService authService;
+
+    public AuthController(AuthService authService) {
+        this.authService = authService;
+    }
+
+    @Operation(summary = "手机号+密码登录（Sa-Token 会话写 Redis）")
+    @PostMapping("/login")
+    public ApiResult<LoginVo> login(@Valid @RequestBody LoginRequest request) {
+        return ApiResult.ok(authService.login(request));
+    }
+
+    @Operation(summary = "登出（销毁 Redis 会话）")
+    @PostMapping("/logout")
+    public ApiResult<Void> logout() {
+        authService.logout();
+        return ApiResult.ok();
+    }
+
+    @Operation(summary = "Boot 4.1.3 + Sa-Token + Redis + Jackson 3 冒烟接口（需权限 auth:smoke）")
+    @SaCheckPermission("auth:smoke")
+    @GetMapping("/smoke")
+    public ApiResult<SmokeVo> smoke() {
+        long loginId = StpUtil.getLoginIdAsLong();
+        SaSession session = StpUtil.getSession();
+        SmokeVo vo = new SmokeVo(
+                String.valueOf(loginId),
+                session.getString("nickname"),
+                LocalDateTime.now(),
+                new BigDecimal("1234.50"),
+                StpUtil.getTokenValue());
+        return ApiResult.ok(vo);
+    }
+}
