@@ -1,0 +1,111 @@
+package com.beverage.platform;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaField;
+import com.tngtech.archunit.core.domain.JavaMethodCall;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchCondition;
+import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
+
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.fields;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
+
+/**
+ * ArchUnit 架构依赖守卫：固化 docs/02-ARCHITECTURE.md §2.1 的模块化单体分包边界与 AGENTS.md 红线。
+ * 注意：本测试为必经门禁，严禁以任何理由删除、放宽或跳过（AGENTS.md §6.4 反作弊铁律）。
+ */
+class ArchitectureGuardTest {
+
+    /** docs/02 §2.1 模块清单 */
+    private static final List<String> BUSINESS_MODULES = List.of(
+            "auth", "customer", "product", "warehouse", "order", "payment",
+            "credit", "dist", "sfa", "invoice", "job");
+
+    private static final String[] BUSINESS_PACKAGES = BUSINESS_MODULES.stream()
+            .map(module -> "com.beverage.platform." + module + "..")
+            .toArray(String[]::new);
+
+    private static final ArchCondition<JavaField> NOT_FLOAT_OR_DOUBLE =
+            new ArchCondition<>("不得使用 float / double（含包装类型）") {
+                @Override
+                public void check(JavaField field, ConditionEvents events) {
+                    String typeName = field.getRawType().getName();
+                    if ("float".equals(typeName) || "double".equals(typeName)
+                            || "java.lang.Float".equals(typeName) || "java.lang.Double".equals(typeName)) {
+                        events.add(SimpleConditionEvent.violated(field,
+                                field.getFullName() + " 使用了禁用类型 " + typeName));
+                    }
+                }
+            };
+
+    private static final DescribedPredicate<JavaMethodCall> CALL_DELETE_BATCH_IDS =
+            DescribedPredicate.describe("call deleteBatchIds",
+                    call -> "deleteBatchIds".equals(call.getName()));
+
+    /** 每次测试独立导入主代码（不含测试类），空包规则统一 allowEmptyShould(true) */
+    private static JavaClasses importMainClasses() {
+        return new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+                .importPackages("com.beverage.platform");
+    }
+
+    @Test
+    void common_must_not_depend_on_any_business_module() {
+        ArchRule rule = noClasses()
+                .that().resideInAPackage("com.beverage.platform.common..")
+                .should().dependOnClassesThat().resideInAnyPackage(BUSINESS_PACKAGES)
+                .allowEmptyShould(true);
+        rule.check(importMainClasses());
+    }
+
+    @Test
+    void top_level_packages_must_be_free_of_cycles() {
+        ArchRule rule = slices()
+                .matching("com.beverage.platform.(*)..")
+                .should().beFreeOfCycles()
+                .allowEmptyShould(true);
+        rule.check(importMainClasses());
+    }
+
+    @Test
+    void cross_module_must_not_depend_on_other_modules_internal_mapper_or_entity() {
+        JavaClasses classes = importMainClasses();
+        for (String module : BUSINESS_MODULES) {
+            String[] internals = {
+                    "com.beverage.platform." + module + ".mapper..",
+                    "com.beverage.platform." + module + ".entity.."
+            };
+            ArchRule rule = noClasses()
+                    .that().resideOutsideOfPackage("com.beverage.platform." + module + "..")
+                    .should().dependOnClassesThat().resideInAnyPackage(internals)
+                    .allowEmptyShould(true);
+            rule.check(classes);
+        }
+    }
+
+    @Test
+    void must_not_call_removed_deleteBatchIds() {
+        ArchRule rule = noClasses()
+                .should().callMethodWhere(CALL_DELETE_BATCH_IDS)
+                .allowEmptyShould(true);
+        rule.check(importMainClasses());
+    }
+
+    @Test
+    void entity_and_dto_fields_must_not_use_float_or_double() {
+        ArchRule rule = fields()
+                .that().areDeclaredInClassesThat().resideInAnyPackage("..entity..", "..dto..")
+                .should(NOT_FLOAT_OR_DOUBLE)
+                .allowEmptyShould(true);
+        rule.check(importMainClasses());
+    }
+}

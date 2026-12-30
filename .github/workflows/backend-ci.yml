@@ -1,0 +1,76 @@
+name: backend-ci
+
+on:
+  pull_request:
+    branches:
+      - main
+      - 'sprint/**'
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
+  push:
+    branches:
+      - main
+      - 'sprint/**'
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  backend-test:
+    name: backend-test
+    runs-on: ubuntu-latest
+    services:
+      mysql-test:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: beverage_test_root_pwd
+          MYSQL_DATABASE: beverage_test
+          TZ: Asia/Shanghai
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pbeverage_test_root_pwd --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+      redis:
+        image: redis:7.4-alpine
+        env:
+          TZ: Asia/Shanghai
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run backend tests against real MySQL 8.4 + Redis 7 (incl. ArchUnit guard)
+        working-directory: backend
+        env:
+          # 仅 CI 测试占位口令（与 docker-compose.yml 本地默认占位一致），非真实凭据
+          TEST_DB_HOST: 127.0.0.1
+          TEST_DB_PORT: '3307'
+          TEST_DB_NAME: beverage_test
+          TEST_DB_USER: root
+          TEST_DB_PASSWORD: beverage_test_root_pwd
+          TEST_REDIS_HOST: 127.0.0.1
+          TEST_REDIS_PORT: '6379'
+          # service 容器 redis 未设置 requirepass，置空覆盖默认占位口令（Spring Boot 对空白密码不发送 AUTH）
+          TEST_REDIS_PASSWORD: ''
+        run: mvn -B -ntp clean test

@@ -9,9 +9,10 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.beverage.platform.auth.dto.LoginRequest;
 import com.beverage.platform.auth.dto.LoginVo;
 import com.beverage.platform.auth.entity.SysUser;
-import com.beverage.platform.auth.error.AuthErrorCode;
+
 import com.beverage.platform.auth.mapper.SysUserMapper;
 import com.beverage.platform.common.enums.UserStatus;
+import com.beverage.platform.common.exception.AuthErrorCode;
 import com.beverage.platform.common.exception.BizException;
 
 import cn.dev33.satoken.session.SaSession;

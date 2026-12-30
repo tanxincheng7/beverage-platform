@@ -1,0 +1,19 @@
+# gitleaks 配置：继承官方默认规则，仅对仓库内已确认的“本地占位口令/纯测试夹具”做最小白名单。
+# 严禁在此文件中放行真实密钥；如新增占位值请在 docs/review-checklist.md R-15 审查中说明。
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "本地开发/CI 专用占位口令（非真实凭据）与测试夹具"
+paths = [
+  '''^\.env\.example$''',
+]
+regexes = [
+  '''beverage_dev_root_pwd''',
+  '''beverage_test_root_pwd''',
+  '''beverage_redis_pwd''',
+  '''test-apiv3-key-32bytes-0000000000''',
+  '''placeholder-access-key''',
+  '''placeholder-secret-key''',
+]

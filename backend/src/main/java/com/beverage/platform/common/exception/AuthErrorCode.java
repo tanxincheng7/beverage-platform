@@ -1,4 +1,4 @@
-package com.beverage.platform.auth.error;
+package com.beverage.platform.common.exception;
 
 import com.beverage.platform.common.exception.ErrorCode;
 
