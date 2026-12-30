@@ -43,3 +43,43 @@
 2. `执行的命令与真实结果`（命令 + 成功/失败 + 关键数字如通过用例数）
 3. `与契约的差异/风险/待拍板项`（无则写“无”）
 4. `建议下一步动作`
+
+## 6. GitHub Flow 与四层自动化审查流水线
+
+### 6.1 分支模型
+- **`main` 为受保护分支，严禁直推**（首个 Sprint 0 基线初始化推送除外）；所有变更必须经 Pull Request 合入。
+- **低风险任务**：从 `main` 切出任务分支，命名 `<feat|fix|docs|chore|test>/<scope>-<desc>`（小写连字符，如 `feat/order-recalc`），开发完成后开 PR → `main`。
+- **高危模块多任务开发**：使用 **Sprint 集成分支 `sprint/<sprint-name>`**（如 `sprint/s1-order-core`）：
+  - 每个单任务 PR 基于并合入 `sprint/<sprint-name>`（自动 squash 合并，不污染 `main`）；
+  - Sprint 收口时开 **1 个汇总 PR** → `main`，并打 `needs-m4-review` 标签，**批量贴给 MiniMax M4 红队审查一次**，通过后再合入 `main`。
+  - 高危路径清单（由 `.github/workflows/pr-risk-label.yml` 自动判定）：`backend/src/main/java/**/order/**`、`payment/**`、`credit/**`、`dist/**`、`warehouse/**`、`auth/**`、`backend/src/main/resources/db/migration/**`、`backend/src/test/java/**/ArchitectureGuardTest.java`、`backend/pom.xml`、`.github/workflows/**`、`AGENTS.md`、`CLAUDE.md`、`.claude/**`、`docs/01-BUSINESS-RULES.md`、`docs/review-checklist.md`。
+
+### 6.2 Conventional Commits 规范
+- 提交信息统一格式：`<type>(<scope>): <subject>`（`type` ∈ `feat|fix|docs|chore|test|refactor|perf|build|ci`，`subject` 小写英文 + 简明动词短语；正文可选，说明“为什么”）。
+- PR 标题与合并后的 squash 提交信息保持一致；PR 描述必须按 `.github/pull_request_template.md` 填写真实测试结果。
+
+### 6.3 四层自动化防线
+1. **第一层：确定性机器门禁**（零主观、必过才进入下一层）
+   - `mvn -B -ntp clean test`（真实 MySQL 8.4 + Redis 7 + ArchUnit 架构守卫 `ArchitectureGuardTest`）；
+   - 若涉及前端改动：`pnpm typecheck` / `pnpm build`（对应工程目录）；
+   - Gitleaks 开源 CLI 全历史/PR 密钥扫描（`secret-scan` workflow）；
+   - Flyway 迁移脚本只增不改校验（人工 + 审查清单）。
+2. **第二层：隔离上下文只读 `code-reviewer` 子 Agent**
+   - 通过 `.claude/agents/code-reviewer.md` 定义，工具仅 `Read, Grep, Glob, Bash`（禁止 Edit/Write），不看施工过程推理，仅基于 `git diff <baseRef>...HEAD` 与 `docs/review-checklist.md` 15 条硬规则走查；
+   - 固定输出 `VERDICT: APPROVE` 或 `VERDICT: REQUEST_CHANGES`，`BLOCKER`/`MAJOR` ≥ 1 必须 `REQUEST_CHANGES`。
+3. **第三层：硬熔断**
+   - 测试失败或审查 `REQUEST_CHANGES` → 自动修复后重新执行第一、二层；
+   - **自动返修最多 3 轮**；第 3 轮仍不通过必须立即硬停止并汇报残留问题，**绝不强推、绝不伪造通过、绝不降低门禁标准**。
+4. **第四层：分级自动合并 / Sprint 级 M4 总审**
+   - 目标分支 `main` + 标签 `low-risk`（且**不含** `high-risk` / `needs-m4-review`）+ CI 全绿 + 审查 `APPROVE` → `gh pr merge --squash --delete-branch` 自动合并；
+   - 目标分支 `sprint/*` + CI 全绿 + 审查 `APPROVE` → 自动 squash 合入 Sprint 集成分支（高危变动留待 Sprint 收口统一汇总 PR 提交 M4 红队审查）；
+   - 目标分支 `main` 且含 `high-risk` / `needs-m4-review` 标签 → **停止自动合并**，输出给 M4 红队审查的精简摘要与 `git diff` 范围命令，等待人工/M4 放行。
+   - 一键流水线命令见 `.claude/commands/auto-task.md`（`/auto-task`）。
+
+### 6.4 反作弊铁律（零容忍）
+严禁以下任何为绕过门禁而做的行为：
+- 删除、跳过、注释或弱化已有测试断言，或伪造 Mock/测试数据让用例“假通过”；
+- 修改、放宽、删除 `ArchitectureGuardTest` 规则或 `backend/pom.xml` 中的 ArchUnit 依赖；
+- 修改、删减 `docs/review-checklist.md` 审查条目，或引导 `code-reviewer` 放水；
+- 滥用 `@SuppressWarnings` / `@Disabled` / `-DskipTests` / `continue-on-error` 掩盖真实错误；
+- 跳过 CI 检查、强制推送（`--force`）受保护分支、绕过 PR 直推 `main`。

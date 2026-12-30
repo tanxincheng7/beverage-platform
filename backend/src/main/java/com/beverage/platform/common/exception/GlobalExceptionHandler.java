@@ -3,7 +3,7 @@ package com.beverage.platform.common.exception;
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.exception.NotPermissionException;
 import cn.dev33.satoken.exception.NotRoleException;
-import com.beverage.platform.auth.error.AuthErrorCode;
+
 import com.beverage.platform.common.api.ApiResult;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;

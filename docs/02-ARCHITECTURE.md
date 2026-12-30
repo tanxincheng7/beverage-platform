@@ -580,7 +580,7 @@ try {
 
 ## 13. 配置与日志约定
 
-- `application.yml`（dev 默认连 127.0.0.1:3306 + redis 6379 db0），`src/test/resources/application-test.yml`（连 127.0.0.1:3307 `beverage_test` + redis db15）。
+- `application.yml`（dev 默认连 127.0.0.1:3306 + redis 6379 db0；可用 `APP_MYSQL_DEV_URL` / `APP_MYSQL_USER` / `APP_MYSQL_DEV_PASSWORD` / `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` 覆盖），`src/test/resources/application-test.yml`（默认连 127.0.0.1:3307 `beverage_test` + redis 6379 db15；可用 `TEST_DB_HOST` / `TEST_DB_PORT` / `TEST_DB_NAME` / `TEST_DB_USER` / `TEST_DB_PASSWORD` 与 `TEST_REDIS_HOST` / `TEST_REDIS_PORT` / `TEST_REDIS_PASSWORD` 覆盖，默认值与 `docker/docker-compose.yml` 一致；CI 中 Redis service 无密码时以 `TEST_REDIS_PASSWORD=''` 覆盖）。
 - 所有口令走环境变量 `${ENV_VAR:placeholder}`，默认值仅为本地占位；生产由部署环境注入。
 - 日志：统一 `logback-spring.xml`（后续 Sprint 添加），禁止输出手机号明文、密钥、证书、回调密文原文；`biz_notify_log` 存 notify key，不存敏感明文。
 - `project.build.sourceEncoding=UTF-8`，Surefire 显式 `-Dfile.encoding=UTF-8`，避免 Windows GBK 乱码。

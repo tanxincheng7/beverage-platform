@@ -1,0 +1,56 @@
+name: pr-risk-label
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - main
+      - 'sprint/**'
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  pr-risk-label:
+    name: pr-risk-label
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label PR by changed paths (high-risk / low-risk / needs-m4-review)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          # 确保标签存在（存在则更新）
+          gh label create "low-risk" --repo "$REPO" --color "0e8a16" --description "低风险改动（未命中高危路径）" --force >/dev/null 2>&1 || true
+          gh label create "high-risk" --repo "$REPO" --color "d93f0b" --description "命中高危路径，需人工/M4 关注" --force >/dev/null 2>&1 || true
+          gh label create "needs-m4-review" --repo "$REPO" --color "5319e7" --description "目标为 main 的高危 PR，待 MiniMax M4 红队审查" --force >/dev/null 2>&1 || true
+
+          gh pr diff "$PR_NUMBER" --repo "$REPO" --name-only > /tmp/changed_files.txt
+          HIGH=0
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            if echo "$f" | grep -qE '^backend/src/main/java/(.*/)?(order|payment|credit|dist|warehouse|auth)/|^backend/src/main/resources/db/migration/|^backend/pom\.xml$|^backend/src/test/java/.*/ArchitectureGuardTest\.java$|^\.github/workflows/|^AGENTS\.md$|^CLAUDE\.md$|^\.claude/|^docs/01-BUSINESS-RULES\.md$|^docs/review-checklist\.md$'; then
+              HIGH=1
+            fi
+          done < /tmp/changed_files.txt
+
+          # 仅清理本 workflow 负责的互斥标签（low-risk / high-risk），
+          # 绝不删除 needs-m4-review（可能由人工补打；只增不删，保证不会误清人工标注）
+          for name in low-risk high-risk; do
+            gh api -X DELETE "repos/$REPO/issues/$PR_NUMBER/labels/$name" >/dev/null 2>&1 || true
+          done
+
+          if [ "$HIGH" = "1" ]; then
+            gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "high-risk"
+            if [ "$BASE_REF" = "main" ]; then
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "needs-m4-review"
+            fi
+          else
+            gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "low-risk"
+          fi
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json labels --jq '.labels[].name'
