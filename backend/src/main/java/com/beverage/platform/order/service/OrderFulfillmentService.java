@@ -1,0 +1,353 @@
+package com.beverage.platform.order.service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Objects;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.beverage.platform.common.context.StoreContext;
+import com.beverage.platform.common.constant.BusinessConstants;
+import com.beverage.platform.common.enums.DeliveryType;
+import com.beverage.platform.common.enums.OrderSource;
+import com.beverage.platform.common.enums.OrderStatus;
+import com.beverage.platform.common.enums.SettlementType;
+import com.beverage.platform.common.enums.StoreMemberRole;
+import com.beverage.platform.common.enums.WarehouseStatus;
+import com.beverage.platform.common.exception.AuthErrorCode;
+import com.beverage.platform.common.exception.BizException;
+import com.beverage.platform.common.exception.CommonErrorCode;
+import com.beverage.platform.common.spi.CreditFreezeResult;
+import com.beverage.platform.common.spi.CreditOrderSpi;
+import com.beverage.platform.common.spi.StoreContextProvider;
+import com.beverage.platform.common.spi.StoreLastOrderUpdater;
+import com.beverage.platform.order.dto.ConfirmDeliveryRequest;
+import com.beverage.platform.order.dto.DeliverySlipItemVo;
+import com.beverage.platform.order.dto.DeliverySlipVo;
+import com.beverage.platform.order.dto.OrderDetailVo;
+import com.beverage.platform.order.dto.ShipRequest;
+import com.beverage.platform.order.entity.Order;
+import com.beverage.platform.order.entity.OrderItem;
+import com.beverage.platform.order.error.OrderErrorCode;
+import com.beverage.platform.order.mapper.OrderMapper;
+import com.beverage.platform.warehouse.error.WarehouseErrorCode;
+import com.beverage.platform.warehouse.facade.StockItem;
+import com.beverage.platform.warehouse.facade.WarehouseFacade;
+import com.beverage.platform.warehouse.facade.WarehouseInfo;
+import com.beverage.platform.warehouse.facade.WarehouseStockFacade;
+
+/**
+ * 订单履约：配货锁单（PAID_WAIT_PICK → PICKING，与秒退并发互斥）、人工改派、出库、送货单、签收、赊销确认。
+ */
+@Service
+public class OrderFulfillmentService {
+
+    private final OrderMapper orderMapper;
+    private final OrderQueryService orderQueryService;
+    private final WarehouseFacade warehouseFacade;
+    private final WarehouseStockFacade warehouseStockFacade;
+    private final StoreContextProvider storeContextProvider;
+    private final StoreLastOrderUpdater storeLastOrderUpdater;
+    private final ObjectProvider<CreditOrderSpi> creditSpiProvider;
+    private final JdbcTemplate jdbcTemplate;
+
+    public OrderFulfillmentService(OrderMapper orderMapper,
+                                   OrderQueryService orderQueryService,
+                                   WarehouseFacade warehouseFacade,
+                                   WarehouseStockFacade warehouseStockFacade,
+                                   StoreContextProvider storeContextProvider,
+                                   StoreLastOrderUpdater storeLastOrderUpdater,
+                                   ObjectProvider<CreditOrderSpi> creditSpiProvider,
+                                   JdbcTemplate jdbcTemplate) {
+        this.orderMapper = orderMapper;
+        this.orderQueryService = orderQueryService;
+        this.warehouseFacade = warehouseFacade;
+        this.warehouseStockFacade = warehouseStockFacade;
+        this.storeContextProvider = storeContextProvider;
+        this.storeLastOrderUpdater = storeLastOrderUpdater;
+        this.creditSpiProvider = creditSpiProvider;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /** 开始配货/锁单：PAID_WAIT_PICK → PICKING（version CAS；同操作人重复点击幂等） */
+    @Transactional
+    public OrderDetailVo startPicking(Long orderId, Long operatorId) {
+        Order order = orderQueryService.requireOrder(orderId);
+        if (OrderStatus.PICKING.name().equals(order.getStatus()) && Objects.equals(operatorId, order.getPickBy())) {
+            return orderQueryService.detail(order);
+        }
+        if (!OrderStatus.PAID_WAIT_PICK.name().equals(order.getStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getStatus, OrderStatus.PAID_WAIT_PICK.name())
+                .eq(Order::getVersion, order.getVersion())
+                .set(Order::getStatus, OrderStatus.PICKING.name())
+                .set(Order::getPickTime, now)
+                .set(Order::getPickBy, operatorId)
+                .set(Order::getUpdateBy, operatorId)
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            Order latest = orderMapper.selectById(orderId);
+            if (latest != null && OrderStatus.PICKING.name().equals(latest.getStatus())
+                    && Objects.equals(operatorId, latest.getPickBy())) {
+                return orderQueryService.detail(latest);
+            }
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        return orderQueryService.detailById(orderId);
+    }
+
+    /** 人工改派换仓：仅 PAID_WAIT_PICK；bizNo = orderNo:reassign:{seq}；库存与 warehouse_id 原子迁移 */
+    @Transactional
+    public OrderDetailVo reassignWarehouse(Long orderId, Long newWarehouseId, Long operatorId) {
+        Order order = orderQueryService.requireOrder(orderId);
+        if (!OrderStatus.PAID_WAIT_PICK.name().equals(order.getStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        if (Objects.equals(order.getWarehouseId(), newWarehouseId)) {
+            throw new BizException(WarehouseErrorCode.SAME_WAREHOUSE);
+        }
+        WarehouseInfo targetWarehouse = warehouseFacade.getWarehouse(newWarehouseId);
+        if (!WarehouseStatus.ENABLED.name().equals(targetWarehouse.status())) {
+            throw new BizException(WarehouseErrorCode.WAREHOUSE_NOT_FOUND, "目标仓已停用");
+        }
+        List<OrderItem> items = orderQueryService.loadItems(orderId);
+        List<StockItem> stockItems = OrderItemSupport.toStockItems(items);
+        orderMapper.incrementReassignSeq(orderId);
+        Order seqOrder = orderMapper.selectById(orderId);
+        int seq = seqOrder.getReassignSeq() == null ? 0 : seqOrder.getReassignSeq();
+        String bizNo = order.getOrderNo() + ":reassign:" + seq;
+        warehouseStockFacade.reassignOrderStock(order.getWarehouseId(), newWarehouseId, stockItems, bizNo, operatorId);
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getStatus, OrderStatus.PAID_WAIT_PICK.name())
+                .eq(Order::getVersion, order.getVersion())
+                .set(Order::getWarehouseId, newWarehouseId)
+                .set(Order::getUpdateBy, operatorId)
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        return orderQueryService.detailById(orderId);
+    }
+
+    /** 出库发货：PICKING → SHIPPED；校验配送字段、实扣锁定库存（主品+赠品）、写 auto_receive_at、赊销出库通知 */
+    @Transactional
+    public OrderDetailVo ship(Long orderId, ShipRequest request, Long operatorId) {
+        Order order = orderQueryService.requireOrder(orderId);
+        if (!OrderStatus.PICKING.name().equals(order.getStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        boolean creditOrder = SettlementType.CREDIT.name().equals(order.getSettlementType());
+        CreditOrderSpi creditSpi = creditOrder ? creditSpiProvider.getIfAvailable() : null;
+        if (creditOrder && creditSpi == null) {
+            throw new BizException(CommonErrorCode.UNSUPPORTED_OPERATION);
+        }
+        DeliveryType deliveryType = DeliveryType.valueOf(order.getDeliveryType());
+        String logisticsNo = trimToNull(request == null ? null : request.logisticsNo());
+        String driverName = trimToNull(request == null ? null : request.driverName());
+        String driverPlate = trimToNull(request == null ? null : request.driverPlate());
+        if (deliveryType == DeliveryType.THIRD_PARTY_LOGISTICS && logisticsNo == null) {
+            throw new BizException(OrderErrorCode.DELIVERY_INFO_INVALID, "第三方物流必须提供物流单号");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime autoReceiveAt = now.plusDays(autoReceiveDays());
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getStatus, OrderStatus.PICKING.name())
+                .eq(Order::getVersion, order.getVersion())
+                .set(Order::getStatus, OrderStatus.SHIPPED.name())
+                .set(Order::getShippedTime, now)
+                .set(Order::getAutoReceiveAt, autoReceiveAt)
+                .set(Order::getLogisticsNo, logisticsNo)
+                .set(Order::getDriverName, driverName)
+                .set(Order::getDriverPlate, driverPlate)
+                .set(Order::getUpdateBy, operatorId)
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        List<OrderItem> items = orderQueryService.loadItems(orderId);
+        List<StockItem> stockItems = OrderItemSupport.toStockItems(items);
+        if (order.getWarehouseId() != null && !stockItems.isEmpty()) {
+            warehouseStockFacade.deductOutStocks(order.getWarehouseId(), stockItems, order.getOrderNo(), operatorId);
+        }
+        if (creditOrder) {
+            creditSpi.onOrderShipped(orderId, order.getStoreId(), order.getTotalAmount(), now);
+        }
+        return orderQueryService.detailById(orderId);
+    }
+
+    /** 三联送货单数据：仅 PICKING/SHIPPED 可打印，原子递增 print_count */
+    @Transactional
+    public DeliverySlipVo deliverySlip(Long orderId) {
+        int affected = orderMapper.incrementPrintCount(orderId);
+        if (affected != 1) {
+            Order order = orderId == null ? null : orderMapper.selectById(orderId);
+            if (order == null) {
+                throw new BizException(OrderErrorCode.ORDER_NOT_FOUND);
+            }
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "仅 PICKING/SHIPPED 状态可打印送货单");
+        }
+        Order order = orderQueryService.requireOrder(orderId);
+        String warehouseName = order.getWarehouseId() == null ? null : warehouseFacade.getWarehouse(order.getWarehouseId()).name();
+        List<OrderItem> items = orderQueryService.loadItems(orderId);
+        List<DeliverySlipItemVo> slipItems = items.stream()
+                .map(i -> new DeliverySlipItemVo(i.getItemType(), i.getSkuName(), i.getSpec(), i.getQty(),
+                        OrderItemSupport.scale(i.getUnitPrice()), OrderItemSupport.scale(i.getLineAmount())))
+                .toList();
+        return new DeliverySlipVo(order.getId(), order.getOrderNo(), order.getPrintCount(), LocalDateTime.now(),
+                order.getStoreName(), order.getReceiverName(), order.getReceiverPhone(), order.getReceiverAddress(),
+                order.getDeliveryType(), order.getWarehouseId(), warehouseName, slipItems,
+                OrderItemSupport.scale(order.getGoodsAmount()), OrderItemSupport.scale(order.getFreightAmount()),
+                OrderItemSupport.scale(order.getGiftRefAmount()), OrderItemSupport.scale(order.getTotalAmount()),
+                order.getSalesmanId(), order.getDriverName(), order.getDriverPlate(), order.getLogisticsNo(),
+                order.getRemark(), order.getShippedTime());
+    }
+
+    /** 门店确认收货：SHIPPED → RECEIVED（本店归属校验） */
+    @Transactional
+    public OrderDetailVo confirmReceive(Long orderId) {
+        StoreContext ctx = storeContextProvider.currentStoreContext();
+        Order order = orderQueryService.requireOrder(orderId);
+        if (!order.getStoreId().equals(ctx.currentStoreId())) {
+            throw new BizException(OrderErrorCode.ACCESS_DENIED);
+        }
+        if (!OrderStatus.SHIPPED.name().equals(order.getStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getStatus, OrderStatus.SHIPPED.name())
+                .eq(Order::getVersion, order.getVersion())
+                .set(Order::getStatus, OrderStatus.RECEIVED.name())
+                .set(Order::getReceivedTime, now)
+                .set(Order::getUpdateBy, ctx.userId())
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        return orderQueryService.detailById(orderId);
+    }
+
+    /** 自有货车签收单回传确认送达：仅 OWN_DELIVERY + SHIPPED，必须提供凭证 URL */
+    @Transactional
+    public OrderDetailVo confirmDelivery(Long orderId, ConfirmDeliveryRequest request, Long operatorId) {
+        Order order = orderQueryService.requireOrder(orderId);
+        if (!DeliveryType.OWN_DELIVERY.name().equals(order.getDeliveryType())) {
+            throw new BizException(OrderErrorCode.ORDER_TYPE_UNSUPPORTED, "仅自有货车配送支持签收回传确认");
+        }
+        String proofUrl = trimToNull(request == null ? null : request.deliveryProofUrl());
+        if (proofUrl == null) {
+            throw new BizException(OrderErrorCode.DELIVERY_INFO_INVALID, "签收凭证不能为空");
+        }
+        if (!OrderStatus.SHIPPED.name().equals(order.getStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getStatus, OrderStatus.SHIPPED.name())
+                .eq(Order::getVersion, order.getVersion())
+                .set(Order::getStatus, OrderStatus.RECEIVED.name())
+                .set(Order::getReceivedTime, now)
+                .set(Order::getDeliveryProofUrl, proofUrl)
+                .set(Order::getUpdateBy, operatorId)
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        return orderQueryService.detailById(orderId);
+    }
+
+    /**
+     * 老板确认赊销代下单：仅 OWNER；WAIT_OWNER_CONFIRM → PAID_WAIT_PICK（不经 WAIT_PAY）；
+     * CreditOrderSpi 二次校验 status==NORMAL 且额度足额并原子冻结；无 SPI 实现抛 COMMON_400_003。
+     */
+    @Transactional
+    public OrderDetailVo confirmCredit(Long orderId, String shareToken, String clientIp) {
+        StoreContext ctx = storeContextProvider.currentStoreContext();
+        if (!StoreMemberRole.OWNER.name().equals(ctx.memberRole())) {
+            throw new BizException(AuthErrorCode.OWNER_ONLY);
+        }
+        Order order = orderQueryService.requireOrder(orderId);
+        if (!Objects.equals(order.getStoreId(), ctx.currentStoreId())) {
+            throw new BizException(OrderErrorCode.ACCESS_DENIED);
+        }
+        if (!OrderSource.ASSISTED.name().equals(order.getSource())
+                || !SettlementType.CREDIT.name().equals(order.getSettlementType())
+                || !OrderStatus.WAIT_OWNER_CONFIRM.name().equals(order.getStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        if (order.getShareToken() == null || !order.getShareToken().equals(shareToken)) {
+            throw new BizException(OrderErrorCode.SHARE_TOKEN_INVALID);
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (order.getLockExpireTime() != null && !order.getLockExpireTime().isAfter(now)) {
+            throw new BizException(OrderErrorCode.ASSISTED_ORDER_EXPIRED);
+        }
+        CreditOrderSpi creditSpi = creditSpiProvider.getIfAvailable();
+        if (creditSpi == null) {
+            throw new BizException(CommonErrorCode.UNSUPPORTED_OPERATION);
+        }
+        CreditFreezeResult freeze = creditSpi.freezeForConfirm(orderId, order.getStoreId(),
+                order.getTotalAmount(), ctx.userId());
+        if (freeze == null || freeze.frozenAmount() == null) {
+            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "授信冻结返回为空");
+        }
+        BigDecimal frozen = freeze.frozenAmount().setScale(2, RoundingMode.HALF_UP);
+        String ip = clientIp == null ? null : (clientIp.length() > 45 ? clientIp.substring(0, 45) : clientIp);
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getStatus, OrderStatus.WAIT_OWNER_CONFIRM.name())
+                .eq(Order::getVersion, order.getVersion())
+                .set(Order::getStatus, OrderStatus.PAID_WAIT_PICK.name())
+                .set(Order::getOwnerConfirmUserId, ctx.userId())
+                .set(Order::getOwnerConfirmTime, now)
+                .set(Order::getOwnerConfirmIp, ip)
+                .set(Order::getCreditAccountId, freeze.creditAccountId())
+                .set(Order::getCreditFrozenAmount, frozen)
+                .set(Order::getPaidAmount, order.getTotalAmount())
+                .set(Order::getPayTime, now)
+                .set(Order::getUpdateBy, ctx.userId())
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        storeLastOrderUpdater.updateLastOrderAt(order.getStoreId(), now);
+        return orderQueryService.detailById(orderId);
+    }
+
+    private int autoReceiveDays() {
+        List<String> values = jdbcTemplate.queryForList(
+                "SELECT config_value FROM sys_config WHERE config_key = ?",
+                String.class, BusinessConstants.ConfigKey.AUTO_RECEIVE_DAYS);
+        if (values.isEmpty() || values.get(0) == null) {
+            return 15;
+        }
+        try {
+            int days = Integer.parseInt(values.get(0).trim());
+            return days > 0 ? days : 15;
+        } catch (NumberFormatException e) {
+            return 15;
+        }
+    }
+
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+}
