@@ -57,6 +57,8 @@
 
 ### 2.3 仓库 / 库存
 
+**WarehouseType**（`biz_warehouse.type`）：`FACTORY`（总厂）、`REGION`（区域仓）
+**WarehouseStatus**（`biz_warehouse.status`）：`ENABLED`、`DISABLED`
 **StockLogType**（`biz_stock_log.log_type`）：
 `PURCHASE_IN`、`ORDER_LOCK`、`ORDER_RELEASE`、`ORDER_OUT`、`RETURN_GOOD_IN`、`RETURN_SCRAP_IN`、`TRANSFER_OUT`、`TRANSFER_IN`、`ADJUST`
 **TransferStatus**（`biz_stock_transfer.status`）：`WAIT_SHIP`（待调出）、`IN_TRANSIT`（在途）、`COMPLETED`、`CANCELLED`
@@ -233,10 +235,23 @@
 | 错误码 | 消息 |
 |---|---|
 | `WAREHOUSE_404_001` | 仓库不存在 |
+| `WAREHOUSE_404_002` | 库存记录不存在 |
+| `WAREHOUSE_404_003` | 调拨单不存在 |
+| `WAREHOUSE_404_004` | 运费模板不存在 |
+| `WAREHOUSE_404_005` | 覆盖区域记录不存在 |
 | `WAREHOUSE_409_001` | 该仓库不覆盖门店收货区域 |
 | `WAREHOUSE_409_002` | 可用库存不足 |
 | `WAREHOUSE_409_003` | 库存锁定已过期或已释放 |
 | `WAREHOUSE_409_004` | 库存并发冲突，请重试 |
+| `WAREHOUSE_409_005` | 调拨单状态不允许该操作 |
+| `WAREHOUSE_409_006` | 仓库存在覆盖区域或库存记录，不可删除 |
+| `WAREHOUSE_409_007` | 仓库编号或覆盖区域已存在 |
+| `WAREHOUSE_409_008` | 运费模板已停用 |
+| `WAREHOUSE_409_009` | 库存调整后不合法（physical < locked 或 available < 0） |
+| `WAREHOUSE_422_001` | 数量或参数不合法（qty 必须大于 0 等） |
+| `WAREHOUSE_422_002` | 调出仓与调入仓不能相同 |
+| `WAREHOUSE_422_003` | 运费模板配置不合法 |
+| `WAREHOUSE_422_004` | 仓库配置不合法 |
 
 #### ORDER
 | 错误码 | 消息 |
@@ -342,6 +357,7 @@
 | 提现申请 | `withdraw:{userId}:{requestNo}` | 提现防重复提交 |
 | 定时任务锁 | `job:{jobName}:{bizDate}` | 定时任务当天幂等（如自动收货、逾期锁定） |
 | 拜访打卡 | `visit:{salesmanId}:{storeId}:{punchDate}`（同日同店一次，可配当天多次则加 `:{seq}`） | 打卡防重复 |
+| `biz_stock_log` 库存流水 | `stock:{logType}:{bizNo}:{warehouseId}:{skuId}`；改派换仓专用 `stock:REASSIGN_RELEASE:{bizNo}:{fromWh}:{toWh}:{skuId}` / `stock:REASSIGN_LOCK:{bizNo}:{fromWh}:{toWh}:{skuId}` | 锁库/释放/出库/入库/报损隔离/调拨/盘点调整/改派；**logType 段为大写枚举名（如 `ORDER_LOCK`）**，`bizNo` 在改派场景须为单次改派动作唯一单号（如 `orderNo:reassignSeq`） |
 | 发票申请 | `invoice:{orderIdsHash}` | 同批订单仅可提交一次有效申请 |
 
 **约束**：

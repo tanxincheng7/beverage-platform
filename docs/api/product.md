@@ -187,3 +187,6 @@
 | `PRODUCT_422_003` | 422 | 不满足混批规则 | 混批组合计箱数不足 |
 | `PRODUCT_422_004` | 422 | 未满足买赠条件，赠品不可单独下单 | 赠品 SKU 进入下单/报价明细 |
 | `PRODUCT_422_005` | 422 | 商品参数配置不合法 | 分类环、阶梯/门槛/时间窗/价格精度/赠品与主品相同等配置非法 |
+
+### 3.3 `ProductSkuQueryFacade`（最小只读 SKU 查询）
+- `void requireSkuExists(Long skuId)`：校验 SKU 存在（未逻辑删除），不存在抛 `404 PRODUCT_404_001`；供 `warehouse` 等模块校验 SKU 存在性（不暴露 product 内部 mapper/entity）。
