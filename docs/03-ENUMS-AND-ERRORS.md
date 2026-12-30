@@ -47,7 +47,10 @@
 ### 2.2 商品 / 价格 / 买赠
 
 **ProductStatus**：`ON_SHELF`、`OFF_SHELF`（SPU 与 SKU 共用）
+**CategoryStatus**（`biz_category.status`）：`ENABLED`、`DISABLED`
+**AreaTargetType**（`biz_sku_area_rule.target_type`）：`SKU`、`SPU`
 **AreaRuleType**（`biz_sku_area_rule.rule_type`）：`ALLOW`、`DENY`（按省/市配置可见可售白/黑名单）
+**PromoRuleStatus**（`biz_promo_gift_rule.status`）：`ENABLED`、`DISABLED`
 **PriceType**（订单快照 `biz_order_item.price_type`，对应 4 级优先价）：
 `STORE_SPECIFIC`（单店专属价）> `TIER_REGION`（客户等级/区域价）> `LADDER`（整箱阶梯价）> `BASE`（整箱基础价）
 **GiftRuleType**（`biz_promo_gift_rule.rule_type`）：`BUY_X_GIFT_Y`（买 X 送 Y）、`FULL_AMOUNT_GIFT`（满额送）
@@ -212,12 +215,19 @@
 #### PRODUCT
 | 错误码 | 消息 |
 |---|---|
+| `PRODUCT_403_001` | 无权操作该门店资源（归属校验失败） |
 | `PRODUCT_404_001` | 商品或 SKU 不存在 |
+| `PRODUCT_404_002` | 商品分类不存在 |
+| `PRODUCT_404_003` | 赠品规则不存在 |
+| `PRODUCT_404_004` | 常购记录不存在 |
 | `PRODUCT_409_001` | 商品已下架 |
+| `PRODUCT_409_002` | 编码已存在 |
+| `PRODUCT_409_003` | 存在关联子分类或商品，不可删除 |
 | `PRODUCT_422_001` | 收货地区不支持销售该商品 |
 | `PRODUCT_422_002` | 未达到起订量（MOQ） |
 | `PRODUCT_422_003` | 不满足混批规则 |
 | `PRODUCT_422_004` | 未满足买赠条件，赠品不可单独下单 |
+| `PRODUCT_422_005` | 商品参数配置不合法 |
 
 #### WAREHOUSE
 | 错误码 | 消息 |
