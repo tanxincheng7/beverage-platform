@@ -92,23 +92,26 @@ public class PaymentNotifyTxService {
                 if (OrderStatus.WAIT_PAY.name().equals(order.status())) {
                     PaymentRecord otherSuccess = paymentRecordMapper.selectOtherSuccessByOrder(payment.getOrderId(),
                             payment.getId());
-                    if (otherSuccess != null) {
-                        // 仅当订单仍异常处于 WAIT_PAY 且已存在其他 SUCCESS 支付单时拒绝并回滚本笔入账
-                        log.warn("duplicate payment on WAIT_PAY order: orderId={} paymentNo={} existingPaymentNo={}",
-                                payment.getOrderId(), payment.getPaymentNo(), otherSuccess.getPaymentNo());
-                        throw new BizException(PaymentErrorCode.DUPLICATE_NOTIFY,
-                                "订单仍待支付但已存在其他成功支付单，拒绝重复入账");
+                    if (otherSuccess == null) {
+                        orderPaymentFacade.markPaid(payment.getOrderId(), channel,
+                                PaymentAmounts.scale(payment.getAmount()), transactionId);
+                        markLogSuccess(notifyLogId, time);
+                        return SettleResult.PROCESSED;
                     }
-                    orderPaymentFacade.markPaid(payment.getOrderId(), channel,
-                            PaymentAmounts.scale(payment.getAmount()), transactionId);
-                    markLogSuccess(notifyLogId, time);
-                    return SettleResult.PROCESSED;
+                    // 异常重复扣款（订单仍 WAIT_PAY 却已有另一笔成功支付单）：绝不回滚吞掉已扣款，
+                    // 本笔记为 SUCCESS + 同事务幂等落 PENDING 自动退款单（outbox）+ ERROR 告警，回调仍返回成功
+                    log.error("duplicate success payment on WAIT_PAY order: orderId={} paymentNo={} existingPaymentNo={}",
+                            payment.getOrderId(), payment.getPaymentNo(), otherSuccess.getPaymentNo());
+                } else {
+                    // 订单已离开 WAIT_PAY（已取消/已由另一支付单成功支付）
+                    log.warn("late or duplicate payment auto refund enqueued orderId={} orderStatus={} paymentNo={}",
+                            payment.getOrderId(), order.status(), payment.getPaymentNo());
                 }
-                // 订单已离开 WAIT_PAY（已取消/已由另一支付单成功支付）：同一本地事务内幂等落 PENDING 自动退款单
-                // （outbox：幂等键 refund:late-pay:{paymentId}，按 payment_id 核验退款上限），提交后事务外发送退款
+                // 同一本地事务内幂等落 PENDING 自动退款单（outbox：幂等键 refund:late-pay:{paymentId}，按 payment_id 核验上限），
+                // 事务提交后由外层调用渠道退款；发送失败/崩溃由补偿服务按同一 out_refund_no 重试/查单
                 RefundRecord outbox = refundTxService.ensureLatePaymentRefund(payment);
-                log.warn("late or duplicate payment auto refund enqueued orderId={} orderStatus={} paymentNo={} outRefundNo={}",
-                        payment.getOrderId(), order.status(), payment.getPaymentNo(), outbox.getOutRefundNo());
+                log.warn("auto refund outbox ready orderId={} paymentNo={} outRefundNo={}",
+                        payment.getOrderId(), payment.getPaymentNo(), outbox.getOutRefundNo());
                 markLogSuccess(notifyLogId, time);
                 return SettleResult.LATE_PAID;
             }
@@ -123,7 +126,10 @@ public class PaymentNotifyTxService {
             markLogSuccess(notifyLogId, time);
             if (PaymentBizType.ORDER.name().equals(payment.getBizType()) && payment.getOrderId() != null) {
                 OrderPaymentSnapshot order = orderPaymentFacade.lockOrderForPayment(payment.getOrderId());
-                if (OrderStatus.CANCELLED.name().equals(order.status())) {
+                boolean cancelled = OrderStatus.CANCELLED.name().equals(order.status());
+                boolean duplicateSuccess = OrderStatus.WAIT_PAY.name().equals(order.status())
+                        && paymentRecordMapper.selectOtherSuccessByOrder(payment.getOrderId(), payment.getId()) != null;
+                if (cancelled || duplicateSuccess) {
                     // 重复回调兜底：幂等补建/复用 outbox 退款单并重触发自动退款（不双退）
                     refundTxService.ensureLatePaymentRefund(payment);
                     return SettleResult.LATE_PAID;

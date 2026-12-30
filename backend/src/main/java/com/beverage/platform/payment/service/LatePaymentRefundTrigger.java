@@ -30,6 +30,7 @@ public class LatePaymentRefundTrigger {
         }
         try {
             refundService.createRefundAndTrigger(new RefundCreateCommand(
+                    payment.getId(),
                     payment.getOrderId(),
                     payment.getChannel(),
                     "refund:late-pay:" + payment.getId(),

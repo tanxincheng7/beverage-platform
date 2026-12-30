@@ -17,6 +17,7 @@ import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.order.facade.OrderPaymentFacade;
 import com.beverage.platform.order.facade.OrderPaymentSnapshot;
 import com.beverage.platform.payment.entity.PaymentRecord;
+import com.beverage.platform.payment.facade.PaymentCompensationFacade;
 import com.beverage.platform.payment.entity.RefundRecord;
 import com.beverage.platform.payment.error.PaymentErrorCode;
 import com.beverage.platform.payment.gateway.GatewayRefundState;
@@ -37,7 +38,7 @@ import com.beverage.platform.payment.support.PaymentAmounts;
  *   out_refund_no 重试退款，绝不换号重复退款。
  */
 @Service
-public class PaymentCompensationService {
+public class PaymentCompensationService implements PaymentCompensationFacade {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentCompensationService.class);
     private static final int STALE_MINUTES = 3;
@@ -71,6 +72,11 @@ public class PaymentCompensationService {
         this.refundService = refundService;
         this.latePaymentRefundTrigger = latePaymentRefundTrigger;
         this.orderPaymentFacade = orderPaymentFacade;
+    }
+
+    @Override
+    public int compensateStalePayments(LocalDateTime now) {
+        return compensatePendingPayments(now);
     }
 
     /** 扫描 PAYING 超 3 分钟的支付单主动查单补偿；返回本次推进处理的支付单数量 */
@@ -134,16 +140,21 @@ public class PaymentCompensationService {
     }
 
     /**
-     * 兜底补偿：扫描 biz_type=ORDER、status=SUCCESS、线上渠道、关联订单为 CANCELLED 且不存在任何退款记录的异常
-     * 支付单（如入账后退款单缺失/被误删），幂等补建 PENDING 自动退款单（按 payment_id 核验上限）并推进退款发送。
+     * 兜底补偿：扫描 biz_type=ORDER、status=SUCCESS、线上渠道、不存在任何退款记录，且满足以下任一异常的支付单：
+     * 关联订单 CANCELED；或同订单已存在另一笔更早的 SUCCESS/REFUNDED 支付单（异常重复扣款，漏建退款单/被误删）。
+     * 幂等补建 PENDING 自动退款单（按 payment_id 核验上限）并推进退款发送。
      */
+    @Override
     public int compensateLatePaidPaymentsWithoutRefund() {
         List<PaymentRecord> candidates = paymentRecordMapper.selectSuccessOrderPaymentsWithoutRefund();
         int handled = 0;
         for (PaymentRecord payment : candidates) {
             try {
                 OrderPaymentSnapshot order = orderPaymentFacade.getOrderForPayment(payment.getOrderId());
-                if (!OrderStatus.CANCELLED.name().equals(order.status())) {
+                boolean cancelled = OrderStatus.CANCELLED.name().equals(order.status());
+                boolean duplicateSuccess = paymentRecordMapper.selectOtherSuccessByOrder(
+                        payment.getOrderId(), payment.getId()) != null;
+                if (!cancelled && !duplicateSuccess) {
                     continue;
                 }
                 RefundRecord refund = refundTxService.ensureLatePaymentRefund(payment);
@@ -163,6 +174,7 @@ public class PaymentCompensationService {
     }
 
     /** 扫描 PENDING/PROCESSING 超 3 分钟的退款单补偿（查单优先，查无则以相同 out_refund_no 重试退款） */
+    @Override
     public int compensateStaleRefunds(LocalDateTime now) {
         LocalDateTime cutoff = now.minusMinutes(STALE_MINUTES);
         List<RefundRecord> stale = refundRecordMapper.selectList(new LambdaQueryWrapper<RefundRecord>()

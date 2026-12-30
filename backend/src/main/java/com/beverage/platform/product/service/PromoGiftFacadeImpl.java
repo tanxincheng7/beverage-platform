@@ -15,13 +15,18 @@ import com.beverage.platform.common.enums.GiftRuleType;
 import com.beverage.platform.common.enums.ProductStatus;
 import com.beverage.platform.common.enums.PromoRuleStatus;
 import com.beverage.platform.common.exception.BizException;
+import com.beverage.platform.common.spi.StoreProfileInfo;
+import com.beverage.platform.common.spi.StoreProfileProvider;
+import com.beverage.platform.product.entity.ProductSpu;
 import com.beverage.platform.product.entity.ProductSku;
+import com.beverage.platform.product.entity.SkuAreaRule;
 import com.beverage.platform.product.entity.PromoGiftRule;
 import com.beverage.platform.product.error.ProductErrorCode;
 import com.beverage.platform.product.facade.GiftSnapshot;
 import com.beverage.platform.product.facade.PromoGiftFacade;
 import com.beverage.platform.product.facade.PromoItem;
 import com.beverage.platform.product.mapper.ProductSkuMapper;
+import com.beverage.platform.product.mapper.ProductSpuMapper;
 import com.beverage.platform.product.mapper.PromoGiftRuleMapper;
 
 /**
@@ -37,10 +42,18 @@ public class PromoGiftFacadeImpl implements PromoGiftFacade {
 
     private final PromoGiftRuleMapper promoGiftRuleMapper;
     private final ProductSkuMapper skuMapper;
+    private final ProductSpuMapper spuMapper;
+    private final SkuAreaRuleEvaluator areaRuleEvaluator;
+    private final StoreProfileProvider storeProfileProvider;
 
-    public PromoGiftFacadeImpl(PromoGiftRuleMapper promoGiftRuleMapper, ProductSkuMapper skuMapper) {
+    public PromoGiftFacadeImpl(PromoGiftRuleMapper promoGiftRuleMapper, ProductSkuMapper skuMapper,
+                               ProductSpuMapper spuMapper, SkuAreaRuleEvaluator areaRuleEvaluator,
+                               StoreProfileProvider storeProfileProvider) {
         this.promoGiftRuleMapper = promoGiftRuleMapper;
         this.skuMapper = skuMapper;
+        this.spuMapper = spuMapper;
+        this.areaRuleEvaluator = areaRuleEvaluator;
+        this.storeProfileProvider = storeProfileProvider;
     }
 
     @Override
@@ -48,6 +61,12 @@ public class PromoGiftFacadeImpl implements PromoGiftFacade {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
+        StoreProfileInfo profile = storeProfileProvider.getStoreProfile(storeId);
+        if (profile == null) {
+            log.warn("promo gift calculation skipped, store profile not found storeId={}", storeId);
+            return List.of();
+        }
+        List<SkuAreaRule> activeRules = areaRuleEvaluator.loadActiveRules();
         LocalDateTime now = LocalDateTime.now();
         List<PromoGiftRule> rules = promoGiftRuleMapper.selectList(new LambdaQueryWrapper<PromoGiftRule>()
                 .eq(PromoGiftRule::getStatus, PromoRuleStatus.ENABLED.name())
@@ -105,7 +124,13 @@ public class PromoGiftFacadeImpl implements PromoGiftFacade {
                 continue;
             }
             ProductSku giftSku = skuMapper.selectById(rule.getGiftSkuId());
-            if (giftSku == null || !ProductStatus.ON_SHELF.name().equals(giftSku.getStatus())) {
+            ProductSpu giftSpu = giftSku == null || giftSku.getSpuId() == null ? null
+                    : spuMapper.selectById(giftSku.getSpuId());
+            if (giftSku == null || giftSpu == null
+                    || !ProductStatus.ON_SHELF.name().equals(giftSku.getStatus())
+                    || !ProductStatus.ON_SHELF.name().equals(giftSpu.getStatus())
+                    || !areaRuleEvaluator.isAllowedForSale(giftSku, giftSpu, activeRules, profile)) {
+                // 赠品 SKU/SPU 须均 ON_SHELF 且通过门店区域限售校验，否则跳过该规则不阻断主品下单
                 log.warn("promo rule skipped, gift sku unavailable ruleId={} giftSkuId={}", rule.getId(), rule.getGiftSkuId());
                 continue;
             }

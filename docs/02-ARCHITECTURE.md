@@ -73,6 +73,7 @@ flowchart LR
     job --> credit
     job --> dist
     job --> customer
+    job --> payment
 ```
 
 - 规范：跨模块调用只能通过模块对外暴露的 `xxx.facade`（接口）/ `xxx.api` 包；模块内部 `service`、`mapper`、`entity` 不跨模块引用。

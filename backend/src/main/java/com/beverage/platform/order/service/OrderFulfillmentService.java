@@ -123,9 +123,15 @@ public class OrderFulfillmentService {
         }
         List<OrderItem> items = orderQueryService.loadItems(orderId);
         List<StockItem> stockItems = OrderItemSupport.toStockItems(items);
-        orderMapper.incrementReassignSeq(orderId);
+        int seqAffected = orderMapper.incrementReassignSeq(orderId);
+        if (seqAffected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
         Order seqOrder = orderMapper.selectById(orderId);
-        int seq = seqOrder.getReassignSeq() == null ? 0 : seqOrder.getReassignSeq();
+        if (seqOrder == null || seqOrder.getReassignSeq() == null) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        int seq = seqOrder.getReassignSeq();
         String bizNo = order.getOrderNo() + ":reassign:" + seq;
         warehouseStockFacade.reassignOrderStock(order.getWarehouseId(), newWarehouseId, stockItems, bizNo, operatorId);
         int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()

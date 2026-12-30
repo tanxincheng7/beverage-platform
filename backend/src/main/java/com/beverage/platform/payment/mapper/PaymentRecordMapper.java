@@ -38,16 +38,23 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
     PaymentRecord selectActivePayingByOrder(@Param("orderId") Long orderId);
 
     /**
-     * 兜底补偿：线上渠道已 SUCCESS、关联订单已 CANCELLED 且不存在任何退款记录的 ORDER 支付单
-     * （迟到支付漏建退款单/人为缺失）；过滤条件全部下推 SQL 并限制单批 200 条，避免生产全量加载。
+     * 兜底补偿：线上渠道已 SUCCESS 且不存在任何退款记录，并满足以下任一异常的 ORDER 支付单：
+     * (a) 关联订单已 CANCELLED（迟到支付漏建退款单/人为缺失）；
+     * (b) 同订单已存在另一笔更早的 SUCCESS/REFUNDED 支付单（p2.id &lt; p.id，异常重复扣款漏建退款单）。
+     * 过滤条件全部下推 SQL 并单批 LIMIT 200，避免生产全量加载。
      */
     @Select("""
             SELECT p.* FROM biz_payment_record p
              WHERE p.biz_type = 'ORDER' AND p.status = 'SUCCESS'
                AND p.channel IN ('WECHAT_JSAPI', 'WECHAT_APP', 'ALIPAY_APP')
-               AND EXISTS (SELECT 1 FROM biz_order o
-                            WHERE o.order_no = p.order_no AND o.status = 'CANCELLED' AND o.deleted = 0)
                AND NOT EXISTS (SELECT 1 FROM biz_refund_record r WHERE r.payment_id = p.id)
+               AND (
+                    EXISTS (SELECT 1 FROM biz_order o
+                             WHERE o.order_no = p.order_no AND o.status = 'CANCELLED' AND o.deleted = 0)
+                    OR EXISTS (SELECT 1 FROM biz_payment_record p2
+                                WHERE p2.order_id = p.order_id AND p2.id < p.id
+                                  AND p2.status IN ('SUCCESS', 'REFUNDED'))
+               )
              ORDER BY p.id ASC
              LIMIT 200
             """)
@@ -75,19 +82,14 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
             """)
     PaymentRecord selectLatestByOrderAndChannel(@Param("orderId") Long orderId, @Param("channel") String channel);
 
+    /** 同订单同渠道全部成功/已退款支付单（有序，无 LIMIT：供退款确定性选择主成功单，禁止盲选） */
     @Select("""
             SELECT * FROM biz_payment_record
              WHERE order_id = #{orderId} AND channel = #{channel} AND status IN ('SUCCESS', 'REFUNDED')
-             ORDER BY id DESC LIMIT 1
+             ORDER BY id ASC
             """)
-    PaymentRecord selectPaidByOrderAndChannel(@Param("orderId") Long orderId, @Param("channel") String channel);
-
-    @Select("""
-            SELECT * FROM biz_payment_record
-             WHERE order_id = #{orderId} AND status IN ('SUCCESS', 'REFUNDED')
-             ORDER BY id DESC LIMIT 1
-            """)
-    PaymentRecord selectPaidByOrder(@Param("orderId") Long orderId);
+    java.util.List<PaymentRecord> selectPaidListByOrderAndChannel(@Param("orderId") Long orderId,
+                                                                  @Param("channel") String channel);
 
     @Select("SELECT COUNT(*) FROM biz_payment_record WHERE order_id = #{orderId} AND channel = #{channel}")
     int countByOrderAndChannel(@Param("orderId") Long orderId, @Param("channel") String channel);

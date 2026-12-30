@@ -553,4 +553,87 @@ class PaymentWechatProtocolIntegrationTest extends PaymentIntegrationTestSupport
         assertEquals(0, new BigDecimal("0.00").compareTo((BigDecimal) order.get("refunded_amount")));
         assertEquals(orderVersionBefore, ((Number) order.get("version")).intValue());
     }
+
+    @Test
+    void duplicateSuccessWhileOrderStillWaitPayAutoRefundsByCallbackAndFallbackScan() throws Exception {
+        seedPaymentBase();
+        String ownerToken = loginAndGetToken("13900009681");
+        long orderId = createStoreOrder(ownerToken, 2, "WECHAT_JSAPI");
+        String orderNo = orderNoOf(orderId);
+        int orderVersionBefore = jdbcTemplate.queryForObject(
+                "SELECT version FROM biz_order WHERE id = ?", Integer.class, orderId);
+        // 异常态：订单仍 WAIT_PAY，但较早已存在一笔 SUCCESS 支付单（较早主成功单 990601）
+        jdbcTemplate.update("""
+                INSERT INTO biz_payment_record (id, payment_no, order_id, order_no, store_id, biz_type, channel, amount,
+                    status, transaction_id, out_trade_no, offline_verify_status, refunded_amount, idempotent_key)
+                VALUES (990601, 'PAY-EARLY-601', ?, ?, 9301, 'ORDER', 'WECHAT_JSAPI', 20.00, 'SUCCESS', 'TX-EARLY-601',
+                    'PAY-EARLY-601', 'NOT_REQUIRED', 0.00, ?)
+                """, orderId, orderNo, "pay:" + orderNo + ":WECHAT_JSAPI:1");
+        jdbcTemplate.update("""
+                INSERT INTO biz_payment_record (id, payment_no, order_id, order_no, store_id, biz_type, channel, amount,
+                    status, transaction_id, out_trade_no, offline_verify_status, refunded_amount, idempotent_key)
+                VALUES (990602, 'PAY-LATE-602', ?, ?, 9301, 'ORDER', 'WECHAT_APP', 20.00, 'PAYING', NULL,
+                    'PAY-LATE-602', 'NOT_REQUIRED', 0.00, ?)
+                """, orderId, orderNo, "pay:" + orderNo + ":WECHAT_APP:1");
+        PaymentTestEnvironment.stubWechatPost("/v3/refund/domestic/refunds", 200,
+                "{\"refund_id\":\"RF-DUP-1\",\"status\":\"SUCCESS\","
+                        + "\"success_time\":\"2026-12-30T20:10:00+08:00\",\"amount\":{\"total\":2000,\"refund\":2000}}");
+
+        // 路径词 1：真实加密回调（订单仍 WAIT_PAY 且已有另一笔 SUCCESS）→ 不抛错/不回滚，200 SUCCESS + 自动退款
+        String resource = PaymentTestEnvironment.wechatPaymentResourceJson("PAY-LATE-602", "4200000301", 2000);
+        String body = PaymentTestEnvironment.encryptWechatEnvelope(
+                "TRANSACTION.SUCCESS", "transaction", resource, "abcdef123456");
+        HttpResponse<String> ack = postWechatNotify("/api/v1/payments/notify/wechat", body);
+        assertEquals(200, ack.statusCode(), ack.body());
+        assertEquals("SUCCESS", parse(ack.body()).path("code").asText());
+        assertEquals("SUCCESS", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_notify_log WHERE idempotent_key = ?", String.class,
+                "pay:notify:WECHAT_APP:4200000301"));
+        Map<String, Object> late = jdbcTemplate.queryForMap(
+                "SELECT status, transaction_id, refunded_amount FROM biz_payment_record WHERE id = 990602");
+        assertEquals("REFUNDED", late.get("status"));
+        assertEquals("4200000301", late.get("transaction_id"));
+        assertEquals(0, new BigDecimal("20.00").compareTo((BigDecimal) late.get("refunded_amount")));
+        Map<String, Object> outbox = jdbcTemplate.queryForMap(
+                "SELECT * FROM biz_refund_record WHERE payment_id = 990602");
+        assertEquals("SUCCESS", outbox.get("status"));
+        assertEquals("refund:late-pay:990602", outbox.get("idempotent_key"));
+        assertEquals("PAY-LATE-602:late", outbox.get("out_refund_no"));
+        assertEquals("RF-DUP-1", outbox.get("third_refund_id"));
+        Map<String, Object> early = jdbcTemplate.queryForMap(
+                "SELECT status, refunded_amount FROM biz_payment_record WHERE id = 990601");
+        assertEquals("SUCCESS", early.get("status"));
+        assertEquals(0, new BigDecimal("0.00").compareTo((BigDecimal) early.get("refunded_amount")));
+        assertEquals("WAIT_PAY", orderStatus(orderId));
+        assertEquals(orderVersionBefore, jdbcTemplate.queryForObject(
+                "SELECT version FROM biz_order WHERE id = ?", Integer.class, orderId));
+
+        // 路径词 2：兜底补偿扫描（SUCCESS 支付单 + 同订单已有更早 SUCCESS 支付单 + 无退款记录）→ 补建 PENDING 并退回
+        jdbcTemplate.update("""
+                INSERT INTO biz_payment_record (id, payment_no, order_id, order_no, store_id, biz_type, channel, amount,
+                    status, transaction_id, out_trade_no, offline_verify_status, refunded_amount, idempotent_key)
+                VALUES (990603, 'PAY-DUP-603', ?, ?, 9301, 'ORDER', 'WECHAT_JSAPI', 20.00, 'SUCCESS', 'TX-DUP-603',
+                    'PAY-DUP-603', 'NOT_REQUIRED', 0.00, ?)
+                """, orderId, orderNo, "pay:" + orderNo + ":WECHAT_JSAPI:2");
+        PaymentTestEnvironment.resetWireMock();
+        PaymentTestEnvironment.stubWechatPost("/v3/refund/domestic/refunds", 200,
+                "{\"refund_id\":\"RF-DUP-2\",\"status\":\"SUCCESS\","
+                        + "\"success_time\":\"2026-12-30T20:20:00+08:00\",\"amount\":{\"total\":2000,\"refund\":2000}}");
+        assertEquals(1, compensationService.compensateLatePaidPaymentsWithoutRefund());
+        Map<String, Object> refundedDup = jdbcTemplate.queryForMap(
+                "SELECT status, refunded_amount FROM biz_payment_record WHERE id = 990603");
+        assertEquals("REFUNDED", refundedDup.get("status"));
+        assertEquals(0, new BigDecimal("20.00").compareTo((BigDecimal) refundedDup.get("refunded_amount")));
+        Map<String, Object> fallbackRefund = jdbcTemplate.queryForMap(
+                "SELECT * FROM biz_refund_record WHERE payment_id = 990603");
+        assertEquals("SUCCESS", fallbackRefund.get("status"));
+        assertEquals("refund:late-pay:990603", fallbackRefund.get("idempotent_key"));
+        assertEquals("PAY-DUP-603:late", fallbackRefund.get("out_refund_no"));
+        assertEquals("RF-DUP-2", fallbackRefund.get("third_refund_id"));
+        assertEquals("WAIT_PAY", orderStatus(orderId));
+        assertEquals(0, new BigDecimal("0.00").compareTo(jdbcTemplate.queryForObject(
+                "SELECT refunded_amount FROM biz_payment_record WHERE id = 990601", BigDecimal.class)));
+        // 幂等：再次兜底扫描无候选、不双退
+        assertEquals(0, compensationService.compensateLatePaidPaymentsWithoutRefund());
+    }
 }

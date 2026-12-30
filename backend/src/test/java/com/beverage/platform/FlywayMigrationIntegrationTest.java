@@ -55,6 +55,12 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
     }
 
     @Test
+    void dbSessionTimezoneIsPlus8() {
+        String tz = jdbcTemplate.queryForObject("SELECT @@session.time_zone", String.class);
+        assertEquals("+08:00", tz, "Hikari connection-init-sql 应将会话时区固定为 +08:00");
+    }
+
+    @Test
     void v5ProductGiftFlagColumnExists() {
         Integer col = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns

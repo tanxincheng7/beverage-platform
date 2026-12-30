@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.beverage.platform.common.constant.BusinessConstants;
 import com.beverage.platform.common.enums.CustomerAuditBizType;
+import com.beverage.platform.customer.facade.CustomerMaintenanceFacade;
 import com.beverage.platform.customer.mapper.StoreMapper;
 
 /**
@@ -20,7 +21,7 @@ import com.beverage.platform.customer.mapper.StoreMapper;
  * 供后续 job 模块定时调用。
  */
 @Service
-public class CustomerPublicSeaService {
+public class CustomerPublicSeaService implements CustomerMaintenanceFacade {
 
     private static final Logger log = LoggerFactory.getLogger(CustomerPublicSeaService.class);
     private static final int DEFAULT_PUBLIC_SEA_DAYS = 90;
@@ -48,6 +49,7 @@ public class CustomerPublicSeaService {
      * @param now 基准时间（由调用方传入，便于测试与定时任务统一时间口径）
      * @return 本次实际回收门店数
      */
+    @Override
     @Transactional
     public int reclaimExpiredStores(LocalDateTime now) {
         int days = readPublicSeaDays();

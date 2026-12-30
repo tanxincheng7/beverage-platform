@@ -276,4 +276,35 @@ class ProductPromoGiftIntegrationTest extends ProductIntegrationTestSupport {
                 "{\"ids\":[" + ruleId + "]}", adminToken).statusCode());
         assertTrue(!get("/api/v1/admin/products/promo-rules", adminToken).body().contains("合法规则-改名"));
     }
+
+    @Test
+    void giftSkuRequiresOnShelfSpuAndStoreAreaAllowance() throws Exception {
+        seedData();
+        String ownerToken = loginAndGetToken("13900009650");
+        String adminToken = loginAndGetToken("13900009651");
+        // 赠品1：SKU 仍 ON_SHELF 但所属 SPU 已下架
+        seedSpu(9902, 9900, "赠品SPU下架", "ON_SHELF");
+        seedSku(9836, 9902, "SPU下架赠品", new BigDecimal("24.00"), 1, null, "ON_SHELF");
+        jdbcTemplate.update("UPDATE biz_product_spu SET status = 'OFF_SHELF' WHERE id = 9902");
+        // 赠品2：SKU/SPU 均上架，但 ALLOW 白名单仅覆盖外省（未命中 → 跨区不可发）
+        seedSpu(9903, 9900, "跨区赠品SPU", "ON_SHELF");
+        seedSku(9837, 9903, "跨区白名单赠品", new BigDecimal("24.00"), 1, null, "ON_SHELF");
+        seedAreaRule(9850, "SKU", 9837, "ALLOW", "440000", "440300");
+        // 赠品3：SKU/SPU 均上架，但本店区域（330000/330100）命中 DENY
+        seedSku(9838, 9903, "跨区禁售赠品", new BigDecimal("24.00"), 1, null, "ON_SHELF");
+        seedAreaRule(9851, "SKU", 9838, "DENY", "330000", "330100");
+
+        createRule(adminToken, "{\"name\":\"SPU下架赠品规则\",\"ruleType\":\"BUY_X_GIFT_Y\",\"mainSkuId\":9830,"
+                + "\"giftSkuId\":9836,\"thresholdQty\":5,\"giftQty\":1,\"stackable\":false}");
+        createRule(adminToken, "{\"name\":\"跨区白名单赠品规则\",\"ruleType\":\"BUY_X_GIFT_Y\",\"mainSkuId\":9830,"
+                + "\"giftSkuId\":9837,\"thresholdQty\":5,\"giftQty\":1,\"stackable\":false}");
+        createRule(adminToken, "{\"name\":\"跨区禁售赠品规则\",\"ruleType\":\"BUY_X_GIFT_Y\",\"mainSkuId\":9830,"
+                + "\"giftSkuId\":9838,\"thresholdQty\":5,\"giftQty\":1,\"stackable\":false}");
+
+        // 三条赠品规则均不满足发放条件：跳过但主品正常报价，gifts 为空
+        JsonNode data = quoteData(ownerToken, quoteBody(MAIN_A, 5));
+        assertEquals(0, data.path("gifts").size());
+        assertEquals("50.00", data.path("goodsAmount").asText());
+        assertEquals(1, data.path("items").size());
+    }
 }
