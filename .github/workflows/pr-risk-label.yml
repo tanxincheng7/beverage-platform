@@ -30,7 +30,8 @@ jobs:
           gh label create "high-risk" --repo "$REPO" --color "d93f0b" --description "命中高危路径，需人工/M4 关注" --force >/dev/null 2>&1 || true
           gh label create "needs-m4-review" --repo "$REPO" --color "5319e7" --description "目标为 main 的高危 PR，待 MiniMax M4 红队审查" --force >/dev/null 2>&1 || true
 
-          gh pr diff "$PR_NUMBER" --repo "$REPO" --name-only > /tmp/changed_files.txt
+          # 大 PR（>300 文件）时 gh pr diff 会触发 GitHub 406 too_large；改用分页 PR files API 获取完整文件清单
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename' > /tmp/changed_files.txt
           HIGH=0
           while IFS= read -r f; do
             [ -z "$f" ] && continue
