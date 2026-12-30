@@ -17,6 +17,7 @@ import com.beverage.platform.customer.dto.MemberVo;
 import com.beverage.platform.customer.dto.StoreApplyRequest;
 import com.beverage.platform.customer.dto.StoreDetailVo;
 import com.beverage.platform.customer.dto.StoreSummaryVo;
+import com.beverage.platform.customer.dto.StoreUpdateRequest;
 import com.beverage.platform.customer.dto.UpdateMemberRequest;
 import com.beverage.platform.customer.service.CustomerStoreService;
 import com.beverage.platform.customer.service.SalesmanAssignService;
@@ -53,6 +54,14 @@ public class CustomerStoreController {
     @GetMapping("/stores/{storeId}")
     public ApiResult<StoreDetailVo> getStoreDetail(@PathVariable Long storeId) {
         return ApiResult.ok(customerStoreService.getStoreDetail(storeId));
+    }
+
+    @Operation(summary = "更新门店资料（仅本店 OWNER，按路径 storeId 归属校验防 IDOR）")
+    @RequireStoreOwner
+    @PutMapping("/stores/{storeId}")
+    public ApiResult<StoreDetailVo> updateStore(@PathVariable Long storeId,
+                                                @Valid @RequestBody StoreUpdateRequest request) {
+        return ApiResult.ok(customerStoreService.updateStore(storeId, request));
     }
 
     @Operation(summary = "我关联的全部门店（老板账号多店切换用）")

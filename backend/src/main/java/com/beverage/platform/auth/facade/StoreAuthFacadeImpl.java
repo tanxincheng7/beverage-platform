@@ -76,10 +76,12 @@ public class StoreAuthFacadeImpl implements StoreAuthFacade {
 
     @Override
     public StoreContext requireCurrentStoreOwner() {
-        StoreContext context = requireCurrentStoreMember();
+        // 先完成 OWNER 校验再写 ThreadLocal，避免校验失败抛异常时残留上下文
+        StoreContext context = currentStoreContext();
         if (!StoreMemberRole.OWNER.name().equals(context.memberRole())) {
             throw new BizException(AuthErrorCode.OWNER_ONLY);
         }
+        StoreContextHolder.set(context);
         return context;
     }
 

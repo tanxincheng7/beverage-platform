@@ -37,6 +37,8 @@
 **UserStatus**（`sys_user.status`）：`ENABLED`（正常）、`DISABLED`（禁用）、`DELETED`（账号注销）
 **StoreAuthStatus**（`biz_store.auth_status`）：`PENDING`（待审核/未认证，价格脱敏）、`APPROVED`、`REJECTED`
 **StoreStatus**（`biz_store.status`）：`ACTIVE`、`DISABLED`
+**StoreMemberStatus**（`biz_store_member.status`）：`ENABLED`、`DISABLED`
+**CustomerLevel**（`biz_store.customer_level`）：`STANDARD`（默认，预留 VIP/区域等级扩展）
 **NotifyChannel**：`SMS`、`WECHAT_TEMPLATE`、`IN_APP`
 **NotifyStatus**（`biz_notify_log.status`）：`PENDING`、`SUCCESS`、`FAILED`
 **HandoverBizType**（`biz_handover_log.biz_type`）：`STORE`、`ASSISTED_ORDER`、`COMMISSION`、`CREDIT_DEBT`、`ALL`

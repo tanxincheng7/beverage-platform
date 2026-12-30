@@ -16,9 +16,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 /**
- * 门店上下文拦截器：仅对标注 @RequireStoreMember / @RequireStoreOwner 的 Handler 生效；
- * 通过后把 StoreContext 写入 StoreContextHolder，afterCompletion 无条件清理线程变量。
- * 登录校验与 @SaCheckRole 等注解鉴权由前序 SaInterceptor 负责。
+ * 门店上下文拦截器：
+ * - 仅对标注 @RequireStoreMember / @RequireStoreOwner 的 Handler 生效（方法级注解优先于类级注解）；
+ * - 通过后把 StoreContext 写入 StoreContextHolder；
+ * - preHandle 抛异常（preHandle 失败不会触发 afterCompletion）与 afterCompletion 均兜底清理线程变量。
  */
 @Component
 public class StoreContextInterceptor implements HandlerInterceptor {
@@ -34,17 +35,34 @@ public class StoreContextInterceptor implements HandlerInterceptor {
         if (!(handler instanceof HandlerMethod handlerMethod)) {
             return true;
         }
-        boolean requireOwner = hasAnnotation(handlerMethod, RequireStoreOwner.class);
-        boolean requireMember = requireOwner || hasAnnotation(handlerMethod, RequireStoreMember.class);
+        boolean methodOwner = hasAnnotation(handlerMethod.getMethod(), RequireStoreOwner.class);
+        boolean methodMember = methodOwner
+                || hasAnnotation(handlerMethod.getMethod(), RequireStoreMember.class);
+        boolean requireOwner;
+        boolean requireMember;
+        if (methodMember) {
+            // 方法级注解优先（方法标 @RequireStoreMember 时不受类级 @RequireStoreOwner 覆盖）
+            requireOwner = methodOwner;
+            requireMember = true;
+        } else {
+            requireOwner = hasAnnotation(handlerMethod.getBeanType(), RequireStoreOwner.class);
+            requireMember = requireOwner
+                    || hasAnnotation(handlerMethod.getBeanType(), RequireStoreMember.class);
+        }
         if (!requireMember) {
             return true;
         }
-        if (requireOwner) {
-            storeAuthFacade.requireCurrentStoreOwner();
-        } else {
-            storeAuthFacade.requireCurrentStoreMember();
+        try {
+            if (requireOwner) {
+                storeAuthFacade.requireCurrentStoreOwner();
+            } else {
+                storeAuthFacade.requireCurrentStoreMember();
+            }
+            return true;
+        } catch (RuntimeException e) {
+            StoreContextHolder.clear();
+            throw e;
         }
-        return true;
     }
 
     @Override
@@ -52,8 +70,7 @@ public class StoreContextInterceptor implements HandlerInterceptor {
         StoreContextHolder.clear();
     }
 
-    private boolean hasAnnotation(HandlerMethod handlerMethod, Class<? extends Annotation> annotationType) {
-        return AnnotatedElementUtils.hasAnnotation(handlerMethod.getMethod(), annotationType)
-                || AnnotatedElementUtils.hasAnnotation(handlerMethod.getBeanType(), annotationType);
+    private boolean hasAnnotation(java.lang.reflect.AnnotatedElement element, Class<? extends Annotation> annotationType) {
+        return AnnotatedElementUtils.hasAnnotation(element, annotationType);
     }
 }

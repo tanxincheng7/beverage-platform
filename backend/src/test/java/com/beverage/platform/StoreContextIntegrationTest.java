@@ -71,6 +71,50 @@ class StoreContextIntegrationTest extends CustomerIntegrationTestSupport {
     }
 
     @Test
+    void ownerUpdatesOwnStore_staffAndNonMemberDenied_bodyStoreIdTamperIgnored() throws Exception {
+        long owner = 9107;
+        long staff = 9108;
+        long stranger = 9109;
+        createUser(owner, "13900009107", "更新老板", null);
+        createUser(staff, "13900009108", "更新店员", null);
+        createUser(stranger, "13900009109", "无关用户", null);
+        createStore(9206, "IT-更新门店", owner, "APPROVED", "330000", "330100", null, null, null);
+        createStore(9207, "IT-旁观门店", owner, "APPROVED", "330000", "330100", null, null, null);
+        createStore(9208, "IT-他人门店", stranger, "APPROVED", "330000", "330100", null, null, null);
+        createMember(9306, 9206, owner, "OWNER", "ENABLED", 1, "");
+        createMember(9307, 9206, staff, "STAFF", "ENABLED", 0, "ORDER_VIEW");
+        createMember(9308, 9207, owner, "OWNER", "ENABLED", 0, "");
+        createMember(9309, 9208, stranger, "OWNER", "ENABLED", 1, "");
+
+        String ownerToken = loginAndGetToken("13900009107");
+        // OWNER 更新本店资料；请求体伪造 storeId=9207 应被忽略，仅更新路径门店 9206
+        HttpResponse<String> updated = putJson("/api/v1/customer/stores/9206",
+                "{\"storeName\":\"IT-更新门店-改名\",\"address\":\"新地址 2 号\",\"storeId\":9207}", ownerToken);
+        assertEquals(200, updated.statusCode(), updated.body());
+        assertEquals("IT-更新门店-改名", parse(updated.body()).path("data").path("storeName").asText());
+        assertEquals("IT-更新门店-改名", jdbcTemplate.queryForObject(
+                "SELECT store_name FROM biz_store WHERE id = 9206", String.class));
+        assertEquals("新地址 2 号", jdbcTemplate.queryForObject(
+                "SELECT address FROM biz_store WHERE id = 9206", String.class));
+        assertEquals("IT-旁观门店", jdbcTemplate.queryForObject(
+                "SELECT store_name FROM biz_store WHERE id = 9207", String.class));
+
+        // STAFF 更新 → 403 AUTH_403_002（@RequireStoreOwner）
+        String staffToken = loginAndGetToken("13900009108");
+        HttpResponse<String> staffUpdate = putJson("/api/v1/customer/stores/9206", "{\"address\":\"x\"}", staffToken);
+        assertEquals(403, staffUpdate.statusCode(), staffUpdate.body());
+        assertEquals("AUTH_403_002", parse(staffUpdate.body()).path("code").asText());
+
+        // 非本店成员越权更新 → 403 AUTH_403_003（服务层按路径 storeId 归属校验）
+        String strangerToken = loginAndGetToken("13900009109");
+        HttpResponse<String> strangerUpdate = putJson("/api/v1/customer/stores/9206", "{\"address\":\"x\"}", strangerToken);
+        assertEquals(403, strangerUpdate.statusCode(), strangerUpdate.body());
+        assertEquals("AUTH_403_003", parse(strangerUpdate.body()).path("code").asText());
+        assertEquals("新地址 2 号", jdbcTemplate.queryForObject(
+                "SELECT address FROM biz_store WHERE id = 9206", String.class));
+    }
+
+    @Test
     void ownerManagesStaffAndStaffIsDeniedOwnerEndpoints() throws Exception {
         long owner = 9103;
         long staff = 9104;

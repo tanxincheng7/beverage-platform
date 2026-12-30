@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.beverage.platform.auth.facade.CurrentUserContextFacade;
 import com.beverage.platform.common.enums.StoreMemberRole;
+import com.beverage.platform.common.enums.StoreMemberStatus;
 import com.beverage.platform.common.exception.AuthErrorCode;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.customer.entity.StoreMember;
@@ -32,7 +33,7 @@ public class StoreAccessGuard {
     public void requireOwnerOfStore(Long storeId) {
         Long userId = currentUserContextFacade.currentUserId();
         StoreMember member = findMembership(storeId, userId);
-        if (member == null || !"ENABLED".equals(member.getStatus())) {
+        if (member == null || !StoreMemberStatus.ENABLED.name().equals(member.getStatus())) {
             throw new BizException(AuthErrorCode.NOT_STORE_MEMBER);
         }
         if (!StoreMemberRole.OWNER.name().equals(member.getMemberRole())) {

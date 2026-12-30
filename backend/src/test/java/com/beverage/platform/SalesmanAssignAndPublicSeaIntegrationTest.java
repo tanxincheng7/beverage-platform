@@ -118,6 +118,7 @@ class SalesmanAssignAndPublicSeaIntegrationTest extends CustomerIntegrationTestS
         // 回收结果断言（原子清空 salesman_id / bind_time）
         assertNull(salesmanIdOf(9220));
         assertNull(bindTimeOf(9220));
+        assertEquals(0L, jdbcTemplate.queryForObject("SELECT update_by FROM biz_store WHERE id = 9220", Long.class));
         assertNull(salesmanIdOf(9221));
         assertEquals(Long.valueOf(salesman), salesmanIdOf(9222));
         assertEquals(Long.valueOf(salesman), salesmanIdOf(9223));

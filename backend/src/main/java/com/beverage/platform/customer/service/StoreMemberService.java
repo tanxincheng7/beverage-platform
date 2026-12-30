@@ -7,6 +7,7 @@ import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,6 +17,7 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.beverage.platform.auth.facade.CurrentUserContextFacade;
 import com.beverage.platform.common.enums.CustomerAuditBizType;
 import com.beverage.platform.common.enums.StoreMemberRole;
+import com.beverage.platform.common.enums.StoreMemberStatus;
 import com.beverage.platform.common.enums.StoreStaffPermission;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
@@ -35,9 +37,6 @@ import com.beverage.platform.customer.mapper.StoreMemberMapper;
 public class StoreMemberService {
 
     private static final Logger log = LoggerFactory.getLogger(StoreMemberService.class);
-    private static final String STATUS_ENABLED = "ENABLED";
-    private static final String STATUS_DISABLED = "DISABLED";
-
     private final StoreMemberMapper storeMemberMapper;
     private final StoreAccessGuard storeAccessGuard;
     private final CurrentUserContextFacade currentUserContextFacade;
@@ -88,9 +87,14 @@ public class StoreMemberService {
         member.setMemberRole(StoreMemberRole.STAFF.name());
         member.setPermissions(String.join(",", permissions));
         member.setIsDefault(0);
-        member.setStatus(STATUS_ENABLED);
+        member.setStatus(StoreMemberStatus.ENABLED.name());
         member.setCreateBy(operatorId);
-        storeMemberMapper.insert(member);
+        try {
+            storeMemberMapper.insert(member);
+        } catch (DuplicateKeyException e) {
+            // 并发下先查后插仍可能命中 uk_store_member(store_id, user_id)，统一转换为契约错误码
+            throw new BizException(StoreErrorCode.MEMBER_ALREADY_EXISTS);
+        }
 
         customerAuditService.record(CustomerAuditBizType.MEMBER_ADD, storeId, targetUserId, operatorId,
                 Map.of("memberId", member.getId(), "permissions", permissions));
@@ -117,7 +121,7 @@ public class StoreMemberService {
         String newStatus = null;
         if (request.status() != null) {
             newStatus = request.status().trim();
-            if (!STATUS_ENABLED.equals(newStatus) && !STATUS_DISABLED.equals(newStatus)) {
+            if (!StoreMemberStatus.ENABLED.name().equals(newStatus) && !StoreMemberStatus.DISABLED.name().equals(newStatus)) {
                 throw new BizException(StoreErrorCode.INVALID_MEMBER_STATUS);
             }
         }

@@ -26,7 +26,7 @@ public interface StoreMapper extends BaseMapper<Store> {
     /** 公海回收：原子条件更新，重新校验归属人与回收条件（基于 V1 既有列 last_order_at / bind_time） */
     @Update("""
             UPDATE biz_store
-               SET salesman_id = NULL, bind_time = NULL, update_by = NULL
+               SET salesman_id = NULL, bind_time = NULL, update_by = 0
              WHERE id = #{storeId} AND salesman_id = #{salesmanId} AND deleted = 0
                AND ((last_order_at IS NOT NULL AND last_order_at < #{cutoff})
                     OR (last_order_at IS NULL AND bind_time IS NOT NULL AND bind_time < #{cutoff}))

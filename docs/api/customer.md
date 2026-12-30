@@ -107,7 +107,16 @@
   ```
 - 错误码：`STORE_404_001` 门店不存在；`STORE_403_001` 无权查看。
 
-### 2.3 `GET /api/v1/customer/my/stores`
+### 2.3 `PUT /api/v1/customer/stores/{storeId}`（更新门店资料）
+- 鉴权：`@RequireStoreOwner`；服务层按路径 `storeId` 再次校验当前用户是该店启用 `OWNER`：非成员/禁用 `AUTH_403_003`，`STAFF` `AUTH_403_002`；**防 IDOR：请求体不接受也不信任 `storeId` / `ownerUserId` / `authStatus` 等归属字段（伪造 `storeId` 被忽略，仅更新路径门店）**。
+- 请求体（`StoreUpdateRequest`，字段均可选但至少传一项，缺省保持不变）：
+  ```json
+  { "storeName": "宁波江北便利店(新)", "contactName": "张三", "contactPhone": "13900009101", "address": "新地址", "storefrontUrl": "...", "licenseUrl": "..." }
+  ```
+- 响应 `data`：`StoreDetailVo`。
+- 错误码：`AUTH_403_002`、`AUTH_403_003`、`COMMON_400_001`（空请求或必填值被清空）、`STORE_404_001`。
+
+### 2.4 `GET /api/v1/customer/my/stores`
 - 鉴权：登录即可。
 - 响应 `data`：当前用户关联的全部门店成员关系列表（按 `is_default DESC, id ASC`）：
   ```json
