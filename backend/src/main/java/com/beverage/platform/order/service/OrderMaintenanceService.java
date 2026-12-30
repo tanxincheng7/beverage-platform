@@ -3,40 +3,43 @@ package com.beverage.platform.order.service;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.beverage.platform.common.enums.CancelType;
 import com.beverage.platform.common.enums.OfflineVerifyStatus;
 import com.beverage.platform.common.enums.OrderStatus;
 import com.beverage.platform.common.enums.PaymentChannel;
+import com.beverage.platform.common.spi.OrderPaymentCancellationHook;
 import com.beverage.platform.order.entity.Order;
-import com.beverage.platform.order.entity.OrderItem;
 import com.beverage.platform.order.mapper.OrderMapper;
-import com.beverage.platform.warehouse.facade.StockItem;
-import com.beverage.platform.warehouse.facade.WarehouseStockFacade;
 
 /**
  * 订单定时维护（供后续 job 模块调度）：
  * - autoReceiveExpiredOrders：SHIPPED 且 auto_receive_at <= now 逐单 CAS → RECEIVED；
- * - cancelExpiredOrders：WAIT_PAY / WAIT_OWNER_CONFIRM 且 lock_expire_time <= now 逐单 CAS → CANCELLED 并释放锁定库存；
+ * - cancelExpiredOrders：非事务循环 + 每单独立短事务 CAS → CANCELLED 并释放锁定库存；每单提交成功后在事务外
+ *   尽力调用 OrderPaymentCancellationHook 关闭渠道侧未支付预支付单（异常仅告警不中断其他订单）；
  *   跳过对公待财务核销（OFFLINE_TRANSFER + WAIT_VERIFY）订单，防止核销前误关单。
  */
 @Service
 public class OrderMaintenanceService {
 
+    private static final Logger log = LoggerFactory.getLogger(OrderMaintenanceService.class);
+
     private final OrderMapper orderMapper;
-    private final OrderQueryService orderQueryService;
-    private final WarehouseStockFacade warehouseStockFacade;
+    private final OrderTimeoutCancelTxService timeoutCancelTxService;
+    private final ObjectProvider<OrderPaymentCancellationHook> cancellationHookProvider;
 
     public OrderMaintenanceService(OrderMapper orderMapper,
-                                   OrderQueryService orderQueryService,
-                                   WarehouseStockFacade warehouseStockFacade) {
+                                   OrderTimeoutCancelTxService timeoutCancelTxService,
+                                   ObjectProvider<OrderPaymentCancellationHook> cancellationHookProvider) {
         this.orderMapper = orderMapper;
-        this.orderQueryService = orderQueryService;
-        this.warehouseStockFacade = warehouseStockFacade;
+        this.timeoutCancelTxService = timeoutCancelTxService;
+        this.cancellationHookProvider = cancellationHookProvider;
     }
 
     @Transactional
@@ -61,7 +64,7 @@ public class OrderMaintenanceService {
         return received;
     }
 
-    @Transactional
+    /** 非事务外层：逐单独立短事务取消，提交后在事务外调用关单钩子（严禁在事务内发起渠道 HTTP） */
     public int cancelExpiredOrders(LocalDateTime now) {
         List<Order> candidates = orderMapper.selectList(new LambdaQueryWrapper<Order>()
                 .in(Order::getStatus, OrderStatus.WAIT_PAY.name(), OrderStatus.WAIT_OWNER_CONFIRM.name())
@@ -71,24 +74,25 @@ public class OrderMaintenanceService {
                         .or().ne(Order::getOfflineVerifyStatus, OfflineVerifyStatus.WAIT_VERIFY.name())));
         int cancelled = 0;
         for (Order order : candidates) {
-            int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
-                    .eq(Order::getId, order.getId())
-                    .eq(Order::getStatus, order.getStatus())
-                    .eq(Order::getVersion, order.getVersion())
-                    .set(Order::getStatus, OrderStatus.CANCELLED.name())
-                    .set(Order::getCancelType, CancelType.TIMEOUT_CANCEL.name())
-                    .set(Order::getCancelTime, now)
-                    .setSql("version = version + 1"));
-            if (affected != 1) {
+            boolean done;
+            try {
+                done = timeoutCancelTxService.expireCancel(order.getId(), now);
+            } catch (RuntimeException e) {
+                log.warn("timeout cancel failed orderId={} error={}", order.getId(), e.getClass().getSimpleName());
                 continue;
             }
-            List<OrderItem> items = orderQueryService.loadItems(order.getId());
-            List<StockItem> stockItems = OrderItemSupport.toStockItems(items);
-            if (order.getWarehouseId() != null && !stockItems.isEmpty()) {
-                warehouseStockFacade.releaseStocks(order.getWarehouseId(), stockItems,
-                        order.getOrderNo() + ":cancel", null);
+            if (!done) {
+                continue;
             }
             cancelled++;
+            OrderPaymentCancellationHook hook = cancellationHookProvider.getIfAvailable();
+            if (hook != null) {
+                try {
+                    hook.onOrderCancelled(order.getId());
+                } catch (RuntimeException e) {
+                    log.error("timeout cancel hook failed orderId={} error={}", order.getId(), e.getMessage());
+                }
+            }
         }
         return cancelled;
     }

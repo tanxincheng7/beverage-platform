@@ -57,6 +57,11 @@ public class OrderCancelTxProcessor {
         LocalDateTime now = LocalDateTime.now();
         switch (status) {
             case WAIT_PAY, WAIT_OWNER_CONFIRM -> {
+                if (status == OrderStatus.WAIT_PAY
+                        && PaymentChannel.OFFLINE_TRANSFER.name().equals(order.getPayChannel())
+                        && OfflineVerifyStatus.WAIT_VERIFY.name().equals(order.getOfflineVerifyStatus())) {
+                    throw new BizException(OrderErrorCode.STATUS_INVALID, "对公转账回单待财务核销，暂不可取消订单");
+                }
                 int affected = casStatus(order, status, OrderStatus.CANCELLED, now, CancelType.USER_CANCEL, ownerUserId);
                 if (affected != 1) {
                     throw statusRaceError(orderId);

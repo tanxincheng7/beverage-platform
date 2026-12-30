@@ -22,6 +22,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import com.beverage.platform.common.context.StoreContext;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.spi.CreditOrderSpi;
+import com.beverage.platform.common.spi.OrderPaymentCancellationHook;
 import com.beverage.platform.common.spi.OrderRefundRequest;
 import com.beverage.platform.common.spi.OrderRefundTriggerSpi;
 import com.beverage.platform.common.spi.StoreContextProvider;
@@ -167,8 +168,9 @@ class OrderSpiAbsenceUnitTest {
         when(txProcessor.cancelByOwner(4L, 9301L, 9681L)).thenReturn(outcome);
         when(orderQueryService.detailById(4L)).thenReturn(detail);
 
+        ObjectProvider<OrderPaymentCancellationHook> hookProvider = mock(ObjectProvider.class);
         OrderCancelService service = new OrderCancelService(storeContextProvider, orderQueryService, txProcessor,
-                refundProvider);
+                refundProvider, hookProvider);
 
         // 无 OrderRefundTriggerSpi 实现：不抛错，订单维持事务内已落库的 REFUNDING，直接返回当前详情
         when(refundProvider.getIfAvailable()).thenReturn(null);

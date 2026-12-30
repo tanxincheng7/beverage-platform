@@ -9,6 +9,7 @@ import com.beverage.platform.common.context.StoreContext;
 import com.beverage.platform.common.enums.StoreMemberRole;
 import com.beverage.platform.common.exception.AuthErrorCode;
 import com.beverage.platform.common.exception.BizException;
+import com.beverage.platform.common.spi.OrderPaymentCancellationHook;
 import com.beverage.platform.common.spi.OrderRefundRequest;
 import com.beverage.platform.common.spi.OrderRefundTriggerSpi;
 import com.beverage.platform.common.spi.StoreContextProvider;
@@ -28,15 +29,18 @@ public class OrderCancelService {
     private final OrderQueryService orderQueryService;
     private final OrderCancelTxProcessor txProcessor;
     private final ObjectProvider<OrderRefundTriggerSpi> refundSpiProvider;
+    private final ObjectProvider<OrderPaymentCancellationHook> cancellationHookProvider;
 
     public OrderCancelService(StoreContextProvider storeContextProvider,
                               OrderQueryService orderQueryService,
                               OrderCancelTxProcessor txProcessor,
-                              ObjectProvider<OrderRefundTriggerSpi> refundSpiProvider) {
+                              ObjectProvider<OrderRefundTriggerSpi> refundSpiProvider,
+                              ObjectProvider<OrderPaymentCancellationHook> cancellationHookProvider) {
         this.storeContextProvider = storeContextProvider;
         this.orderQueryService = orderQueryService;
         this.txProcessor = txProcessor;
         this.refundSpiProvider = refundSpiProvider;
+        this.cancellationHookProvider = cancellationHookProvider;
     }
 
     public OrderDetailVo cancelByOwner(Long orderId) {
@@ -60,6 +64,15 @@ public class OrderCancelService {
                     log.error("triggerRefund failed orderNo={} bizNo={} error={}", request.orderNo(),
                             request.refundBizNo(), e.getMessage());
                 }
+            }
+        }
+        // 取消事务已提交：尽力关闭渠道侧未支付的线上预支付单（迟到支付成功回调由 payment 自动原路退款兜底）
+        OrderPaymentCancellationHook cancellationHook = cancellationHookProvider.getIfAvailable();
+        if (cancellationHook != null) {
+            try {
+                cancellationHook.onOrderCancelled(orderId);
+            } catch (RuntimeException e) {
+                log.error("onOrderCancelled failed orderId={} error={}", orderId, e.getMessage());
             }
         }
         return orderQueryService.detailById(orderId);

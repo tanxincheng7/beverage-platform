@@ -9,6 +9,9 @@ public interface OrderPaymentFacade {
 
     OrderPaymentSnapshot getOrderForPayment(Long orderId);
 
+    /** 锁定订单行（SELECT ... FOR UPDATE）并返回最新快照；必须在调用方事务内使用（支付创建/回调入账与取消互斥）；不存在 404 ORDER_404_001 */
+    OrderPaymentSnapshot lockOrderForPayment(Long orderId);
+
     /** 线上支付成功：仅 WAIT_PAY，金额必须等于 total_amount；WAIT_PAY -> PAID_WAIT_PICK */
     void markPaid(Long orderId, String payChannel, BigDecimal paidAmount, String thirdTxnNo);
 
@@ -20,4 +23,7 @@ public interface OrderPaymentFacade {
 
     /** 原路退款完成：仅 REFUNDING -> REFUNDED */
     void markRefundCompleted(Long orderId, BigDecimal refundAmount);
+
+    /** 财务驳回对公回单：仅 WAIT_PAY + WAIT_VERIFY -> offline_verify_status = REJECTED（允许重提回单/改用线上支付） */
+    void markOfflineRejected(Long orderId);
 }

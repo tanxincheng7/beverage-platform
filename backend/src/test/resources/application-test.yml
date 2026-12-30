@@ -15,6 +15,12 @@ spring:
       password: ${TEST_REDIS_PASSWORD:beverage_redis_pwd}
       database: 15
 
+# 测试环境禁用 MockPayGateway，统一走真实 WechatPayV3Gateway / AlipayAppGateway 协议栈并指向内存 WireMock；
+# 动态密钥/基址由 BaseIntegrationTest 的 @DynamicPropertySource 注入（见 PaymentTestEnvironment）。
+pay:
+  mock:
+    enabled: false
+
 logging:
   level:
     root: WARN

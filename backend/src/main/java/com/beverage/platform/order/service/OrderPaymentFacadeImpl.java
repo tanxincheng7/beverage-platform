@@ -36,7 +36,20 @@ public class OrderPaymentFacadeImpl implements OrderPaymentFacade {
 
     @Override
     public OrderPaymentSnapshot getOrderForPayment(Long orderId) {
-        Order o = requireOrder(orderId);
+        return toSnapshot(requireOrder(orderId));
+    }
+
+    @Override
+    @Transactional
+    public OrderPaymentSnapshot lockOrderForPayment(Long orderId) {
+        Order order = orderId == null ? null : orderMapper.selectByIdForUpdate(orderId);
+        if (order == null) {
+            throw new BizException(OrderErrorCode.ORDER_NOT_FOUND);
+        }
+        return toSnapshot(order);
+    }
+
+    private OrderPaymentSnapshot toSnapshot(Order o) {
         return new OrderPaymentSnapshot(o.getId(), o.getOrderNo(), o.getStoreId(), o.getStatus(),
                 o.getSettlementType(), o.getPayChannel(), o.getOfflineVerifyStatus(), o.getGoodsAmount(),
                 o.getFreightAmount(), o.getTotalAmount(), o.getPaidAmount(), o.getLockExpireTime());
@@ -164,6 +177,31 @@ public class OrderPaymentFacadeImpl implements OrderPaymentFacade {
                 .eq(Order::getVersion, order.getVersion())
                 .set(Order::getStatus, OrderStatus.REFUNDED.name())
                 .set(Order::getRefundedAmount, refundAmount.setScale(2, RoundingMode.HALF_UP))
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+    }
+
+    @Override
+    @Transactional
+    public void markOfflineRejected(Long orderId) {
+        Order order = requireOrder(orderId);
+        if (!OrderStatus.WAIT_PAY.name().equals(order.getStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        if (!PaymentChannel.OFFLINE_TRANSFER.name().equals(order.getPayChannel())) {
+            throw new BizException(OrderErrorCode.ORDER_TYPE_UNSUPPORTED, "仅线下对公转账订单支持回单核销");
+        }
+        if (!OfflineVerifyStatus.WAIT_VERIFY.name().equals(order.getOfflineVerifyStatus())) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "订单未处于待财务核销状态");
+        }
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getStatus, OrderStatus.WAIT_PAY.name())
+                .eq(Order::getOfflineVerifyStatus, OfflineVerifyStatus.WAIT_VERIFY.name())
+                .eq(Order::getVersion, order.getVersion())
+                .set(Order::getOfflineVerifyStatus, OfflineVerifyStatus.REJECTED.name())
                 .setSql("version = version + 1"));
         if (affected != 1) {
             throw new BizException(OrderErrorCode.STATUS_INVALID);

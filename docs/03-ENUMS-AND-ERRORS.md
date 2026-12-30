@@ -40,6 +40,7 @@
 **StoreMemberStatus**（`biz_store_member.status`）：`ENABLED`、`DISABLED`
 **CustomerLevel**（`biz_store.customer_level`）：`STANDARD`（默认，预留 VIP/区域等级扩展）
 **NotifyChannel**：`SMS`、`WECHAT_TEMPLATE`、`IN_APP`
+> 说明：`biz_notify_log` 同时承载支付渠道回调接收日志（`biz_type=PAYMENT/REFUND`，Task 1.5）：此类日志的 `channel` 列存 `PaymentChannel` 枚举名（`WECHAT_JSAPI`/`WECHAT_APP`/`ALIPAY_APP`），幂等键见 §4 `pay:notify:{channel}:{transactionId}` 与 `pay:notify:{channel}:refund:{outRefundNo}`；通知发送类日志仍使用上述 `NotifyChannel`。
 **NotifyStatus**（`biz_notify_log.status`）：`PENDING`、`SUCCESS`、`FAILED`
 **HandoverBizType**（`biz_handover_log.biz_type`）：`STORE`、`ASSISTED_ORDER`、`COMMISSION`、`CREDIT_DEBT`、`ALL`
 **CustomerAuditBizType**（`biz_customer_audit_log.biz_type`）：`RECLAIM_PUBLIC_SEA`（公海回收）、`STORE_AUDIT`（认证审核）、`ASSIGN_SALESMAN`（认领/后台分配归属）、`MEMBER_ADD`（新增子账号）、`MEMBER_UPDATE`（子账号禁用启用/权限位变更）
@@ -98,6 +99,8 @@
 
 **SettlementType**（`biz_order.settlement_type`）：`CASH`（现结）、`CREDIT`（赊销）
 **PaymentStatus**（`biz_payment_record.status`）：`WAIT_PAY`、`PAYING`、`SUCCESS`、`FAILED`、`CLOSED`、`REFUNDED`
+**PaymentBizType**（`biz_payment_record.biz_type`，V4 新增）：`ORDER`（订单支付）、`CREDIT_REPAY`（Sprint 2 赊销还款回调路由，预留）
+**RefundBizType**（`biz_refund_record.biz_type`）：`ORDER_CANCEL`、`RETURN_GOODS`、`DAMAGE_REFUND`、`FREIGHT`
 **OfflineVerifyStatus**（`biz_payment_record.offline_verify_status` / `biz_order.offline_verify_status`）：`NOT_REQUIRED`、`WAIT_VERIFY`（待财务核销）、`VERIFIED`（已核销）、`REJECTED`
 **RefundType**（`biz_refund_record.refund_type`）：
 
@@ -350,7 +353,8 @@
 | `biz_prepay_ledger` 入账 | `prepay:in:{bizType}:{bizId}` | 充值/对公售后退预存 |
 | `biz_prepay_ledger` 出账 | `prepay:out:{bizType}:{bizId}` | 退款转出/抵扣还款 |
 | `biz_payment_record`（支付单） | `pay:{orderNo}:{channel}:{attemptNo}` | 发起支付（同一订单同渠道同次尝试唯一） |
-| `biz_payment_record` 回调处理 | `pay:notify:{channel}:{transactionId}` | 渠道回调幂等（`biz_notify_log.idempotent_key` 同格式） |
+| `biz_payment_record` 回调处理 | `pay:notify:{channel}:{transactionId}` | 渠道回调/主动查单补偿幂等（`biz_notify_log.idempotent_key` 同格式；`channel` 为 `PaymentChannel` 枚举名） |
+| 退款回调处理（Task 1.5） | `pay:notify:{channel}:refund:{outRefundNo}` | 微信退款回调幂等（`biz_notify_log.idempotent_key`；同一商户退款单号仅入账一次） |
 | `biz_refund_record`（退款单） | `refund:{returnId}:{refundType}` 或 `refund:{returnId}:freight` | 退货退款 / 运费退款（一退货单同类型仅一次） |
 | 自助秒退 | `order:instant-refund:{orderId}` | 订单级幂等（订单状态流转为 CAS，二次防线） |
 | 赠品扣减累计 | 表内 `UNIQUE(order_id, gift_line_id)` | 替代 idempotent_key，按行累计更新 |
