@@ -38,6 +38,10 @@ class OrderCartReorderIdorIntegrationTest extends OrderIntegrationTestSupport {
                 INSERT INTO biz_product_sku (id, spu_id, sku_code, name, box_qty, base_price, moq, status)
                 VALUES (8810, 9901, 'OSKU8810', '饮料C', 24, 30.00, 1, 'ON_SHELF')
                 """);
+        jdbcTemplate.update("""
+                INSERT INTO biz_product_sku (id, spu_id, sku_code, name, box_qty, base_price, moq, status, is_gift_only)
+                VALUES (8812, 9901, 'OSKU8812', '赠品专用饮料', 24, 15.00, 1, 'ON_SHELF', 1)
+                """);
         seedStock(WH_DEFAULT, 8800, 50, 0, 50, 0);
         seedStock(WH_DEFAULT, 8801, 50, 0, 50, 0);
         seedStock(WH_DEFAULT, 8810, 50, 0, 50, 0);
@@ -73,6 +77,10 @@ class OrderCartReorderIdorIntegrationTest extends OrderIntegrationTestSupport {
         HttpResponse<String> offShelf = postJson("/api/v1/store/cart/items", "{\"skuId\":8804,\"qty\":1}", tokenA);
         assertEquals(409, offShelf.statusCode(), offShelf.body());
         assertEquals("PRODUCT_409_001", parse(offShelf.body()).path("code").asText());
+        // 赠品专用 SKU（is_gift_only=1）不可作为普通商品加购 → 422 PRODUCT_422_004
+        HttpResponse<String> giftOnlyAdd = postJson("/api/v1/store/cart/items", "{\"skuId\":8812,\"qty\":1}", tokenA);
+        assertEquals(422, giftOnlyAdd.statusCode(), giftOnlyAdd.body());
+        assertEquals("PRODUCT_422_004", parse(giftOnlyAdd.body()).path("code").asText());
 
         // 门店隔离：B 店加购 8801 不影响 A 店；篡改 storeId 查询参数被忽略
         assertEquals(0, parse(get("/api/v1/store/cart?storeId=9301", tokenB).body()).path("data").path("items").size());
@@ -141,5 +149,88 @@ class OrderCartReorderIdorIntegrationTest extends OrderIntegrationTestSupport {
         // 清空购物车
         assertEquals(200, httpDelete("/api/v1/store/cart", tokenA).statusCode());
         assertEquals(0, parse(get("/api/v1/store/cart", tokenA).body()).path("data").path("items").size());
+    }
+
+    @Test
+    void cartAddUsesAtomicHincrbyWithQtyCapAndReorderBlocksUnapprovedStore() throws Exception {
+        seedWarehouse(WH_DEFAULT, "默认总厂仓", "FACTORY", "330000", "330100", 1, "ENABLED");
+        createUser(OWNER_A, "13900009681", "A店老板", null);
+        createOwnedStore(STORE_A, OWNER_A, "APPROVED", "330000", "330100", "STANDARD", 1);
+        seedOrderProduct(8800, "饮料A", bd("10.00"), 1);
+        seedStock(WH_DEFAULT, 8800, 50, 0, 50, 0);
+        String token = loginAndGetToken("13900009681");
+
+        // qty <= 0 与超过单 SKU 上限均 400 COMMON_400_001，且不改变购物车
+        HttpResponse<String> zeroQty = postJson("/api/v1/store/cart/items", "{\"skuId\":8800,\"qty\":0}", token);
+        assertEquals(400, zeroQty.statusCode(), zeroQty.body());
+        HttpResponse<String> tooMany = postJson("/api/v1/store/cart/items", "{\"skuId\":8800,\"qty\":10000}", token);
+        assertEquals(400, tooMany.statusCode(), tooMany.body());
+        assertEquals("COMMON_400_001", parse(tooMany.body()).path("code").asText());
+        // 超限直接拒绝且不建键：Redis 中不得因超限请求产生无 TTL 的 cart:{storeId} 残留键
+        assertFalse(Boolean.TRUE.equals(stringRedisTemplate.hasKey("cart:" + STORE_A)));
+        assertEquals(0, parse(get("/api/v1/store/cart", token).body()).path("data").path("items").size());
+
+        // 并发 20 线程同 SKU 各加 1 箱：Redis HINCRBY 原子累加，最终恰好 20 箱不丢更新
+        int threads = 20;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(threads);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.List<java.util.concurrent.Future<HttpResponse<String>>> futures = new java.util.ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(10, java.util.concurrent.TimeUnit.SECONDS);
+                    return postJson("/api/v1/store/cart/items", "{\"skuId\":8800,\"qty\":1}", token);
+                }));
+            }
+            assertTrue(ready.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            start.countDown();
+            for (java.util.concurrent.Future<HttpResponse<String>> f : futures) {
+                HttpResponse<String> resp = f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(200, resp.statusCode(), resp.body());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        JsonNode cart = parse(get("/api/v1/store/cart", token).body()).path("data");
+        assertEquals(1, cart.path("items").size());
+        assertEquals(20, cart.path("items").get(0).path("qty").asInt());
+        assertEquals("200.00", cart.path("goodsAmount").asText());
+
+        // 上限：PUT 可设到 9999；再 +1 触发 400 并原子回滚，保持 9999；PUT 10000 → 400
+        HttpResponse<String> setMax = putJson("/api/v1/store/cart/items/8800", "{\"qty\":9999}", token);
+        assertEquals(200, setMax.statusCode(), setMax.body());
+        HttpResponse<String> exceedCap = postJson("/api/v1/store/cart/items", "{\"skuId\":8800,\"qty\":1}", token);
+        assertEquals(400, exceedCap.statusCode(), exceedCap.body());
+        assertEquals("COMMON_400_001", parse(exceedCap.body()).path("code").asText());
+        JsonNode capped = parse(get("/api/v1/store/cart", token).body()).path("data");
+        assertEquals(9999, capped.path("items").get(0).path("qty").asInt());
+        assertEquals("9999", String.valueOf(stringRedisTemplate.opsForHash().get("cart:" + STORE_A, "8800")));
+        assertTrue(stringRedisTemplate.getExpire("cart:" + STORE_A) > 0, "购物车写入必须刷新 TTL");
+        HttpResponse<String> putTooMany = putJson("/api/v1/store/cart/items/8800", "{\"qty\":10000}", token);
+        assertEquals(400, putTooMany.statusCode(), putTooMany.body());
+        assertEquals(200, httpDelete("/api/v1/store/cart", token).statusCode());
+
+        // 再来一单认证防御：门店 auth_status != APPROVED 时拒绝返回实时批发价（400 STORE_400_001）
+        HttpResponse<String> created = postJson("/api/v1/store/orders",
+                orderJson(itemsJson(8800, 2), "OWN_DELIVERY", "WECHAT_JSAPI", null, null), token);
+        assertEquals(200, created.statusCode(), created.body());
+        long orderId = parse(created.body()).path("data").path("id").asLong();
+        jdbcTemplate.update("UPDATE biz_store SET auth_status = 'PENDING' WHERE id = ?", STORE_A);
+        HttpResponse<String> blocked = postEmpty("/api/v1/store/orders/" + orderId + "/reorder", token);
+        assertEquals(400, blocked.statusCode(), blocked.body());
+        assertEquals("STORE_400_001", parse(blocked.body()).path("code").asText());
+        assertEquals(0, parse(get("/api/v1/store/cart", token).body()).path("data").path("items").size());
+        jdbcTemplate.update("UPDATE biz_store SET auth_status = 'APPROVED' WHERE id = ?", STORE_A);
+
+        // 赠品专用 SKU（is_gift_only=1）在再来一单中按不可售跳过
+        jdbcTemplate.update("UPDATE biz_product_sku SET is_gift_only = 1 WHERE id = 8800");
+        HttpResponse<String> reorder = postEmpty("/api/v1/store/orders/" + orderId + "/reorder", token);
+        assertEquals(200, reorder.statusCode(), reorder.body());
+        JsonNode ro = parse(reorder.body()).path("data");
+        assertEquals(0, ro.path("items").size());
+        assertEquals(1, ro.path("skippedSkuIds").size());
+        assertEquals(8800L, ro.path("skippedSkuIds").get(0).asLong());
     }
 }

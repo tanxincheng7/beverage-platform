@@ -13,7 +13,6 @@ import org.springframework.stereotype.Service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.beverage.platform.common.enums.PriceType;
 import com.beverage.platform.common.enums.ProductStatus;
-import com.beverage.platform.common.enums.PromoRuleStatus;
 import com.beverage.platform.common.enums.StoreAuthStatus;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
@@ -21,7 +20,6 @@ import com.beverage.platform.common.spi.StoreProfileInfo;
 import com.beverage.platform.common.spi.StoreProfileProvider;
 import com.beverage.platform.product.entity.ProductSku;
 import com.beverage.platform.product.entity.ProductSpu;
-import com.beverage.platform.product.entity.PromoGiftRule;
 import com.beverage.platform.product.entity.SkuAreaRule;
 import com.beverage.platform.product.entity.SkuLadderPrice;
 import com.beverage.platform.product.entity.SkuStorePrice;
@@ -32,7 +30,6 @@ import com.beverage.platform.product.facade.ProductPricingFacade;
 import com.beverage.platform.product.facade.PurchaseItem;
 import com.beverage.platform.product.mapper.ProductSkuMapper;
 import com.beverage.platform.product.mapper.ProductSpuMapper;
-import com.beverage.platform.product.mapper.PromoGiftRuleMapper;
 import com.beverage.platform.product.mapper.SkuLadderPriceMapper;
 import com.beverage.platform.product.mapper.SkuStorePriceMapper;
 import com.beverage.platform.product.mapper.SkuTierRegionPriceMapper;
@@ -49,7 +46,6 @@ public class ProductPricingFacadeImpl implements ProductPricingFacade {
     private final SkuStorePriceMapper storePriceMapper;
     private final SkuTierRegionPriceMapper tierRegionPriceMapper;
     private final SkuLadderPriceMapper ladderPriceMapper;
-    private final PromoGiftRuleMapper promoGiftRuleMapper;
     private final StoreProfileProvider storeProfileProvider;
     private final SkuAreaRuleEvaluator areaRuleEvaluator;
 
@@ -58,7 +54,6 @@ public class ProductPricingFacadeImpl implements ProductPricingFacade {
                                     SkuStorePriceMapper storePriceMapper,
                                     SkuTierRegionPriceMapper tierRegionPriceMapper,
                                     SkuLadderPriceMapper ladderPriceMapper,
-                                    PromoGiftRuleMapper promoGiftRuleMapper,
                                     StoreProfileProvider storeProfileProvider,
                                     SkuAreaRuleEvaluator areaRuleEvaluator) {
         this.skuMapper = skuMapper;
@@ -66,7 +61,6 @@ public class ProductPricingFacadeImpl implements ProductPricingFacade {
         this.storePriceMapper = storePriceMapper;
         this.tierRegionPriceMapper = tierRegionPriceMapper;
         this.ladderPriceMapper = ladderPriceMapper;
-        this.promoGiftRuleMapper = promoGiftRuleMapper;
         this.storeProfileProvider = storeProfileProvider;
         this.areaRuleEvaluator = areaRuleEvaluator;
     }
@@ -85,6 +79,9 @@ public class ProductPricingFacadeImpl implements ProductPricingFacade {
         StoreProfileInfo profile = requireProfile(storeId);
         SkuBundle bundle = requireOnShelfSku(skuId);
         ProductSku sku = bundle.sku();
+        if (isGiftOnly(sku)) {
+            throw new BizException(ProductErrorCode.GIFT_NOT_SELLABLE);
+        }
 
         BigDecimal unitPrice;
         String priceType;
@@ -157,7 +154,7 @@ public class ProductPricingFacadeImpl implements ProductPricingFacade {
             int qty = entry.getValue();
             SkuBundle bundle = requireOnShelfSku(skuId);
             ProductSku sku = bundle.sku();
-            if (isGiftOnlySku(skuId)) {
+            if (isGiftOnly(sku)) {
                 throw new BizException(ProductErrorCode.GIFT_NOT_SELLABLE);
             }
             if (!areaRuleEvaluator.isAllowedForSale(sku, bundle.spu(), activeRules, profile)) {
@@ -193,11 +190,9 @@ public class ProductPricingFacadeImpl implements ProductPricingFacade {
         return merged;
     }
 
-    private boolean isGiftOnlySku(Long skuId) {
-        Long count = promoGiftRuleMapper.selectCount(new LambdaQueryWrapper<PromoGiftRule>()
-                .eq(PromoGiftRule::getStatus, PromoRuleStatus.ENABLED.name())
-                .eq(PromoGiftRule::getGiftSkuId, skuId));
-        return count != null && count > 0;
+    /** 仅 is_gift_only=1 的赠品专用 SKU 禁止作为普通商品购买/报价/下单；正常在售商品可同时作为赠品发放 */
+    private boolean isGiftOnly(ProductSku sku) {
+        return sku.getIsGiftOnly() != null && sku.getIsGiftOnly() == 1;
     }
 
     private SkuStorePrice findStoreSpecificPrice(Long storeId, Long skuId) {

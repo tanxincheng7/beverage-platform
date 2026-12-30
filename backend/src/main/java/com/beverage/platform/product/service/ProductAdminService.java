@@ -313,6 +313,14 @@ public class ProductAdminService {
         if (req.status() != null) {
             sku.setStatus(parseEnum(req.status(), ProductStatus.class).name());
         }
+        if (req.isGiftOnly() != null) {
+            if (req.isGiftOnly() != 0 && req.isGiftOnly() != 1) {
+                throw new BizException(ProductErrorCode.INVALID_PARAM, "isGiftOnly 仅支持 0 或 1");
+            }
+            sku.setIsGiftOnly(req.isGiftOnly());
+        } else if (existing == null || sku.getIsGiftOnly() == null) {
+            sku.setIsGiftOnly(0);
+        }
     }
 
     private SpuVo toSpuVo(ProductSpu spu) {

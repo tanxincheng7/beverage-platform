@@ -27,6 +27,7 @@ public class ProductSku {
     private String mixGroup;
     private BigDecimal weight;
     private String status;
+    private Integer isGiftOnly;
     private Integer sort;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;
@@ -59,6 +60,8 @@ public class ProductSku {
     public void setWeight(BigDecimal weight) { this.weight = weight; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public Integer getIsGiftOnly() { return isGiftOnly; }
+    public void setIsGiftOnly(Integer isGiftOnly) { this.isGiftOnly = isGiftOnly; }
     public Integer getSort() { return sort; }
     public void setSort(Integer sort) { this.sort = sort; }
     public LocalDateTime getCreateTime() { return createTime; }

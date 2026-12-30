@@ -176,7 +176,7 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
   - `SUCCESS` → 走与回调相同的幂等入账路径（`biz_notify_log` 幂等键 `pay:notify:{channel}:{transactionId}`）：订单仍 `WAIT_PAY` 时进入 `PAID_WAIT_PICK`；订单已 `CANCELLED`/已由其他方式支付时触发迟到支付自动原路退款（`refund:late-pay:{paymentId}`）；
   - `CLOSED` → CAS 置支付单 `CLOSED`（写 `close_time`）；
   - `NOTPAY/PROCESSING` 或查单异常 → 保持 `PAYING` 待下次重试。
-- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、关联订单为 `CANCELLED` 且 **不存在任何 `biz_refund_record(payment_id = p.id)`** 的异常支付单（如 outbox 退款单被误删/历史缺失）：幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
+- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、关联订单为 `CANCELLED` 且 **不存在任何 `biz_refund_record(payment_id = p.id)`** 的异常支付单（如 outbox 退款单被误删/历史缺失）：过滤条件（含 `EXISTS biz_order.status='CANCELLED'`）全部下推 SQL 并单批 `LIMIT 200`；幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
 - `int compensateStaleRefunds(LocalDateTime now)`：扫描 `status IN ('PENDING','PROCESSING') AND update_time <= now - 3min` 的退款单（含提交后崩溃未发出的 `PENDING`）：
   - 先 `queryRefund(outRefundNo)`：`SUCCESS` → 幂等完结（累计退款 + `markRefundCompleted`）；`PROCESSING` → 更新为 `PROCESSING`；`CLOSED/ABNORMAL` → `FAILED`；`NOT_FOUND` → 以**相同 `out_refund_no`** 重试 `refund`；
   - 网关异常 → `retry_count + 1`、`last_retry_time=now`、保持原状态，**同一退款单绝不换号重退**。
@@ -197,7 +197,7 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
 |---|---|
 | `PAY_404_001` | 支付单/退款单/原支付单不存在 |
 | `PAY_409_001` | 支付单/退款单/订单状态不允许该操作 |
-| `PAY_409_002` | 重复支付回调（幂等忽略，仅语义标识；对外仍按成功应答） |
+| `PAY_409_002` | 语义区分：① 同一支付单重复回调（同 `transaction_id`）→ 幂等返回成功（微信 HTTP 200 `SUCCESS` / 支付宝 `success`），不再重复入账；② 异常重复扣款——订单仍处于 `WAIT_PAY` 却已存在其他 `SUCCESS` 支付单 → 拒绝本笔入账并回滚 CAS、打印 WARN 告警，回调应答失败（微信 HTTP 500 `FAIL` / 支付宝 `failure`）供渠道重试或人工介入；订单已离开 `WAIT_PAY` 的其他真实扣款则走 `LATE_PAID` 自动原路退款并返回成功应答 |
 | `PAY_409_003` | 回调/查单/退款金额与应付（实付）金额不一致（含差 1 分） |
 | `PAY_409_004` | 累计退款超过原支付单实付金额 / 支付单可退余额不足 |
 | `PAY_409_005` | 对公转账凭证已核销或已驳回（状态不允许）/ 待核销重复提交 |

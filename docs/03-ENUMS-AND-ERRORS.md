@@ -355,6 +355,7 @@
 | `biz_payment_record`（支付单） | `pay:{orderNo}:{channel}:{attemptNo}` | 发起支付（同一订单同渠道同次尝试唯一） |
 | `biz_payment_record` 回调处理 | `pay:notify:{channel}:{transactionId}` | 渠道回调/主动查单补偿幂等（`biz_notify_log.idempotent_key` 同格式；`channel` 为 `PaymentChannel` 枚举名） |
 | 退款回调处理（Task 1.5） | `pay:notify:{channel}:refund:{outRefundNo}` | 微信退款回调幂等（`biz_notify_log.idempotent_key`；同一商户退款单号仅入账一次） |
+| 迟到支付自动退款（Task 1.5） | `refund:late-pay:{paymentId}` | 订单已离开 `WAIT_PAY`（已取消/已由其他支付单成功支付）后线上扣款成功自动原路退款（`biz_refund_record.idempotent_key`；`out_refund_no={paymentNo}:late`；按 `payment_id` 核验上限，一支付单一次） |
 | `biz_refund_record`（退款单） | `refund:{returnId}:{refundType}` 或 `refund:{returnId}:freight` | 退货退款 / 运费退款（一退货单同类型仅一次） |
 | 自助秒退 | `order:instant-refund:{orderId}` | 订单级幂等（订单状态流转为 CAS，二次防线） |
 | 赠品扣减累计 | 表内 `UNIQUE(order_id, gift_line_id)` | 替代 idempotent_key，按行累计更新 |

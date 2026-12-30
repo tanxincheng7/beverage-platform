@@ -43,7 +43,7 @@ public class ProductSkuQueryFacadeImpl implements ProductSkuQueryFacade {
         return new ProductSkuBasic(sku.getId(), sku.getSpuId(), sku.getSkuCode(), sku.getName(),
                 spu == null ? null : spu.getName(), sku.getSpec(), spu == null ? null : spu.getMainImage(),
                 sku.getBoxQty(), sku.getMoq(), sku.getMixGroup(), sku.getBasePrice(), sku.getStatus(),
-                spu == null ? null : spu.getStatus());
+                spu == null ? null : spu.getStatus(), sku.getIsGiftOnly() != null && sku.getIsGiftOnly() == 1);
     }
 
     @Override

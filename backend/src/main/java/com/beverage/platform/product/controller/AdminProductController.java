@@ -2,6 +2,7 @@ package com.beverage.platform.product.controller;
 
 import java.util.List;
 
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -19,6 +20,12 @@ import com.beverage.platform.product.dto.CategoryCreateRequest;
 import com.beverage.platform.product.dto.CategoryUpdateRequest;
 import com.beverage.platform.product.dto.CategoryVo;
 import com.beverage.platform.product.dto.IdsRequest;
+import com.beverage.platform.product.dto.LadderPriceAdminVo;
+import com.beverage.platform.product.dto.LadderPriceSaveRequest;
+import com.beverage.platform.product.dto.StorePriceSaveRequest;
+import com.beverage.platform.product.dto.StorePriceVo;
+import com.beverage.platform.product.dto.TierRegionPriceSaveRequest;
+import com.beverage.platform.product.dto.TierRegionPriceVo;
 import com.beverage.platform.product.dto.PromoRuleSaveRequest;
 import com.beverage.platform.product.dto.PromoRuleVo;
 import com.beverage.platform.product.dto.SkuAdminVo;
@@ -27,6 +34,7 @@ import com.beverage.platform.product.dto.SpuSaveRequest;
 import com.beverage.platform.product.dto.SpuVo;
 import com.beverage.platform.product.service.AreaRuleAdminService;
 import com.beverage.platform.product.service.ProductAdminService;
+import com.beverage.platform.product.service.PriceAdminService;
 import com.beverage.platform.product.service.PromoRuleAdminService;
 
 import cn.dev33.satoken.annotation.SaCheckRole;
@@ -47,13 +55,16 @@ public class AdminProductController {
     private final ProductAdminService productAdminService;
     private final AreaRuleAdminService areaRuleAdminService;
     private final PromoRuleAdminService promoRuleAdminService;
+    private final PriceAdminService priceAdminService;
 
     public AdminProductController(ProductAdminService productAdminService,
                                   AreaRuleAdminService areaRuleAdminService,
-                                  PromoRuleAdminService promoRuleAdminService) {
+                                  PromoRuleAdminService promoRuleAdminService,
+                                  PriceAdminService priceAdminService) {
         this.productAdminService = productAdminService;
         this.areaRuleAdminService = areaRuleAdminService;
         this.promoRuleAdminService = promoRuleAdminService;
+        this.priceAdminService = priceAdminService;
     }
 
     // ---------- 分类 ----------
@@ -184,5 +195,87 @@ public class AdminProductController {
     @PostMapping("/promo-rules/batch-delete")
     public ApiResult<BatchDeleteVo> batchDeletePromoRules(@Valid @RequestBody IdsRequest request) {
         return ApiResult.ok(new BatchDeleteVo(promoRuleAdminService.batchDelete(request.ids())));
+    }
+
+    // ---------- 单店专属价（biz_sku_store_price） ----------
+
+    @Operation(summary = "单店专属价列表")
+    @GetMapping("/store-prices")
+    public ApiResult<List<StorePriceVo>> listStorePrices(@RequestParam(required = false) Long skuId,
+                                                         @RequestParam(required = false) Long storeId) {
+        return ApiResult.ok(priceAdminService.listStorePrices(skuId, storeId));
+    }
+
+    @Operation(summary = "新增单店专属价")
+    @PostMapping("/store-prices")
+    public ApiResult<StorePriceVo> createStorePrice(@Valid @RequestBody StorePriceSaveRequest request) {
+        return ApiResult.ok(priceAdminService.createStorePrice(request));
+    }
+
+    @Operation(summary = "更新单店专属价")
+    @PutMapping("/store-prices/{id}")
+    public ApiResult<StorePriceVo> updateStorePrice(@PathVariable Long id,
+                                                    @Valid @RequestBody StorePriceSaveRequest request) {
+        return ApiResult.ok(priceAdminService.updateStorePrice(id, request));
+    }
+
+    @Operation(summary = "删除单店专属价")
+    @DeleteMapping("/store-prices/{id}")
+    public ApiResult<Boolean> deleteStorePrice(@PathVariable Long id) {
+        return ApiResult.ok(priceAdminService.deleteStorePrice(id));
+    }
+
+    // ---------- 客户等级/区域价（biz_sku_tier_region_price） ----------
+
+    @Operation(summary = "客户等级/区域价列表")
+    @GetMapping("/tier-region-prices")
+    public ApiResult<List<TierRegionPriceVo>> listTierRegionPrices(@RequestParam(required = false) Long skuId) {
+        return ApiResult.ok(priceAdminService.listTierRegionPrices(skuId));
+    }
+
+    @Operation(summary = "新增客户等级/区域价")
+    @PostMapping("/tier-region-prices")
+    public ApiResult<TierRegionPriceVo> createTierRegionPrice(@Valid @RequestBody TierRegionPriceSaveRequest request) {
+        return ApiResult.ok(priceAdminService.createTierRegionPrice(request));
+    }
+
+    @Operation(summary = "更新客户等级/区域价")
+    @PutMapping("/tier-region-prices/{id}")
+    public ApiResult<TierRegionPriceVo> updateTierRegionPrice(@PathVariable Long id,
+                                                              @Valid @RequestBody TierRegionPriceSaveRequest request) {
+        return ApiResult.ok(priceAdminService.updateTierRegionPrice(id, request));
+    }
+
+    @Operation(summary = "删除客户等级/区域价")
+    @DeleteMapping("/tier-region-prices/{id}")
+    public ApiResult<Boolean> deleteTierRegionPrice(@PathVariable Long id) {
+        return ApiResult.ok(priceAdminService.deleteTierRegionPrice(id));
+    }
+
+    // ---------- 整箱阶梯价（biz_sku_ladder_price） ----------
+
+    @Operation(summary = "整箱阶梯价列表")
+    @GetMapping("/ladder-prices")
+    public ApiResult<List<LadderPriceAdminVo>> listLadderPrices(@RequestParam(required = false) Long skuId) {
+        return ApiResult.ok(priceAdminService.listLadderPrices(skuId));
+    }
+
+    @Operation(summary = "新增整箱阶梯价")
+    @PostMapping("/ladder-prices")
+    public ApiResult<LadderPriceAdminVo> createLadderPrice(@Valid @RequestBody LadderPriceSaveRequest request) {
+        return ApiResult.ok(priceAdminService.createLadderPrice(request));
+    }
+
+    @Operation(summary = "更新整箱阶梯价")
+    @PutMapping("/ladder-prices/{id}")
+    public ApiResult<LadderPriceAdminVo> updateLadderPrice(@PathVariable Long id,
+                                                           @Valid @RequestBody LadderPriceSaveRequest request) {
+        return ApiResult.ok(priceAdminService.updateLadderPrice(id, request));
+    }
+
+    @Operation(summary = "删除整箱阶梯价")
+    @DeleteMapping("/ladder-prices/{id}")
+    public ApiResult<Boolean> deleteLadderPrice(@PathVariable Long id) {
+        return ApiResult.ok(priceAdminService.deleteLadderPrice(id));
     }
 }

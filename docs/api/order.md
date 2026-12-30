@@ -67,9 +67,9 @@
 ## 3. 购物车（Redis Hash `cart:{storeId}`，TTL 30 天，归属取服务端当前门店，忽略任何请求中 storeId）
 
 - 存储：Hash field=`skuId`，value=`qty`；所有写操作刷新 TTL 30 天；门店来自 `StoreContext.currentStoreId`，跨门店互不可见（防 IDOR）。
-- `GET /api/v1/store/cart` — 实时过滤（SKU/SPU `ON_SHELF` + 区域可售）并调用 `ProductPricingFacade.calculatePrice` 重算：响应 `CartVo { items: [CartItemVo], goodsAmount, wholesalePriceVisible }`；`CartItemVo(skuId, skuName, boxQty, qty, unitPrice, priceType, lineAmount)`；不可售/下架 SKU 不出现在列表（但仍保留在 Redis）；门店 `auth_status != APPROVED` 时 `unitPrice/lineAmount/goodsAmount = null`（防扒价后端脱敏），`wholesalePriceVisible=false`。
-- `POST /api/v1/store/cart/items` — `{ "skuId": 8001, "qty": 2 }`：校验 SKU 存在/上架/区域可售（不可售 `422 PRODUCT_422_001`、下架 `409 PRODUCT_409_001`、不存在 `404 PRODUCT_404_001`）；同 SKU 数量**累加**。
-- `PUT /api/v1/store/cart/items/{skuId}` — `{ "qty": 5 }`：直接设置数量（`qty >= 1` 否则 `400 COMMON_400_001`）；不在购物车 `404 ORDER_404_002`（购物车项不存在）。
+- `GET /api/v1/store/cart` — 实时过滤（SKU/SPU `ON_SHELF` + 区域可售 + 非赠品专用 `is_gift_only=0`）并调用 `ProductPricingFacade.calculatePrice` 重算：响应 `CartVo { items: [CartItemVo], goodsAmount, wholesalePriceVisible }`；`CartItemVo(skuId, skuName, boxQty, qty, unitPrice, priceType, lineAmount)`；不可售/下架/赠品专用 SKU 不出现在列表（但仍保留在 Redis）；门店 `auth_status != APPROVED` 时 `unitPrice/lineAmount/goodsAmount = null`（防扒价后端脱敏），`wholesalePriceVisible=false`。
+- `POST /api/v1/store/cart/items` — `{ "skuId": 8001, "qty": 2 }`：`qty >= 1`（否则 `400 COMMON_400_001`）；校验 SKU 存在/上架/非赠品专用/区域可售（赠品专用 `is_gift_only=1` → `422 PRODUCT_422_004`、不可售 `422 PRODUCT_422_001`、下架 `409 PRODUCT_409_001`、不存在 `404 PRODUCT_404_001`）；同 SKU 数量以 Redis **`HINCRBY` 原子累加**（并发不丢箱数），单 SKU 购物车总箱数上限 `9999`，超限原子回滚后返回 `400 COMMON_400_001`。
+- `PUT /api/v1/store/cart/items/{skuId}` — `{ "qty": 5 }`：直接设置数量（`1 <= qty <= 9999`，否则 `400 COMMON_400_001`）；不在购物车 `404 ORDER_404_002`（购物车项不存在）。
 - `DELETE /api/v1/store/cart/items/{skuId}` — 删除单项；`DELETE /api/v1/store/cart` — 清空。
 - 鉴权：`@RequireStoreMember`。购物车项不存在错误码：`ORDER_404_002`（购物车项不存在）。
 
@@ -107,6 +107,7 @@
 - 仅 `SHIPPED` → CAS → `RECEIVED`（写 `received_time`）；非本店 `403 ORDER_403_001`；其他状态 `ORDER_409_001`。
 
 ### 4.5 `POST /api/v1/store/orders/{id}/reorder`（一键再来一单）
+- 门店认证防御：当前门店（服务端上下文/门店档案）`auth_status != APPROVED` 时直接返回 `400 STORE_400_001`（不泄露实时批发价）；`is_gift_only=1` 的赠品专用 SKU 视为不可售进入 `skippedSkuIds`。
 - 仅本店（否则 `403 ORDER_403_001`）；读取原订单 **主品（NORMAL）行**（不照抄旧价/旧赠品），按当前 SKU/SPU 上架状态、区域限售规则、最新 4 级价与当前买赠规则重算；不再可售的 SKU 进入 `skippedSkuIds`；可售 SKU 合并数量后写回当前门店购物车（Redis `cart:{storeId}` 同 SKU 数量累加，TTL 刷新）。
 - 响应 `data`：`ReorderResultVo { items: [PriceQuoteSnapshot], goodsAmount, gifts: [GiftSnapshot], skippedSkuIds: [Long], cartSkuIds: [Long] }`。
 

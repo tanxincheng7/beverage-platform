@@ -32,6 +32,8 @@ class StoreFavoriteIdorIntegrationTest extends ProductIntegrationTestSupport {
         seedSku(9841, 9901, "饮料B", new BigDecimal("15.00"), 1, null, "ON_SHELF");
         seedSku(9842, 9901, "区域禁售饮料", new BigDecimal("20.00"), 1, null, "ON_SHELF");
         seedSku(9843, 9901, "下架饮料", new BigDecimal("22.00"), 1, null, "OFF_SHELF");
+        seedSku(9844, 9901, "赠品专用饮料", new BigDecimal("30.00"), 1, null, "ON_SHELF");
+        jdbcTemplate.update("UPDATE biz_product_sku SET is_gift_only = 1 WHERE id = 9844");
         seedAreaRule(9960, "SKU", 9842, "DENY", "330000", "330100");
 
         String token = loginAndGetToken("13900009660");
@@ -57,9 +59,14 @@ class StoreFavoriteIdorIntegrationTest extends ProductIntegrationTestSupport {
         HttpResponse<String> offShelf = postJson("/api/v1/store/favorites", "{\"skuId\":9843}", token);
         assertEquals(409, offShelf.statusCode(), offShelf.body());
         assertEquals("PRODUCT_409_001", parse(offShelf.body()).path("code").asText());
+        // 赠品专用 SKU（is_gift_only=1）不可收藏 → 422 PRODUCT_422_004
+        HttpResponse<String> giftOnly = postJson("/api/v1/store/favorites", "{\"skuId\":9844}", token);
+        assertEquals(422, giftOnly.statusCode(), giftOnly.body());
+        assertEquals("PRODUCT_422_004", parse(giftOnly.body()).path("code").asText());
 
-        // 直接写入一条区域禁售的历史收藏（模拟规则变更后的脏数据）→ 列表必须被区域过滤
+        // 直接写入区域禁售与赠品专用的历史收藏（脏数据）→ 列表必须过滤
         jdbcTemplate.update("INSERT INTO biz_store_favorite (id, store_id, sku_id, freq_count) VALUES (9960, ?, 9842, 0)", STORE_A);
+        jdbcTemplate.update("INSERT INTO biz_store_favorite (id, store_id, sku_id, freq_count) VALUES (9961, ?, 9844, 0)", STORE_A);
 
         // 切到 B 店：看不到 A 店常购；B 店收藏 9841
         switchStore(token, STORE_B);
@@ -77,6 +84,7 @@ class StoreFavoriteIdorIntegrationTest extends ProductIntegrationTestSupport {
         assertTrue(favIds.contains(favA1) && favIds.contains(favA2));
         assertFalse(favIds.contains(favB1), "A 店不得看到 B 店常购项");
         assertFalse(aListResp.body().contains("区域禁售饮料"), "区域不可售 SKU 应被列表过滤");
+        assertFalse(aListResp.body().contains("赠品专用饮料"), "赠品专用 SKU 应被常购列表过滤");
         JsonNode fav9840 = aList.valueStream().filter(n -> n.path("skuId").asLong() == 9840).findFirst().orElseThrow();
         assertEquals("12.00", fav9840.path("basePrice").asText());
 

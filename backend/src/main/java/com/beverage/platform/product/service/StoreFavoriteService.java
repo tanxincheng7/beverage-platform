@@ -89,6 +89,9 @@ public class StoreFavoriteService {
                     if (sku == null || !ProductStatus.ON_SHELF.name().equals(sku.getStatus())) {
                         return false;
                     }
+                    if (sku.getIsGiftOnly() != null && sku.getIsGiftOnly() == 1) {
+                        return false;
+                    }
                     ProductSpu spu = spuMap.get(sku.getSpuId());
                     if (spu == null || !ProductStatus.ON_SHELF.name().equals(spu.getStatus())) {
                         return false;
@@ -120,6 +123,9 @@ public class StoreFavoriteService {
         if (!ProductStatus.ON_SHELF.name().equals(sku.getStatus())
                 || !ProductStatus.ON_SHELF.name().equals(spu.getStatus())) {
             throw new BizException(ProductErrorCode.SKU_OFF_SHELF);
+        }
+        if (sku.getIsGiftOnly() != null && sku.getIsGiftOnly() == 1) {
+            throw new BizException(ProductErrorCode.GIFT_NOT_SELLABLE);
         }
         if (!areaRuleEvaluator.isAllowedForSale(sku, spu, areaRuleEvaluator.loadActiveRules(), profile)) {
             throw new BizException(ProductErrorCode.AREA_NOT_ALLOWED);
