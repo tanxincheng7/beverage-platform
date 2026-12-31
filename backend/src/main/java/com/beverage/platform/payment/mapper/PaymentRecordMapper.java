@@ -37,6 +37,22 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
             """)
     PaymentRecord selectActivePayingByOrder(@Param("orderId") Long orderId);
 
+    /** 赊销还款支付单：同一还款单（order_id=repaymentId）进行中的 CREDIT_REPAY 支付单 */
+    @Select("""
+            SELECT * FROM biz_payment_record
+             WHERE order_id = #{repaymentId} AND biz_type = 'CREDIT_REPAY' AND status = 'PAYING'
+             ORDER BY id DESC LIMIT 1
+            """)
+    PaymentRecord selectActivePayingCreditRepay(@Param("repaymentId") Long repaymentId);
+
+    /** 指定业务类型下同业务单同渠道支付单计数（用于生成确定性 attemptNo 幂等键） */
+    @Select("""
+            SELECT COUNT(*) FROM biz_payment_record
+             WHERE order_id = #{orderId} AND channel = #{channel} AND biz_type = #{bizType}
+            """)
+    int countByOrderChannelAndBizType(@Param("orderId") Long orderId, @Param("channel") String channel,
+                                      @Param("bizType") String bizType);
+
     /**
      * 兜底补偿：线上渠道已 SUCCESS 且不存在任何退款记录，并满足以下任一异常的 ORDER 支付单：
      * (a) 关联订单已 CANCELLED（迟到支付漏建退款单/人为缺失）；

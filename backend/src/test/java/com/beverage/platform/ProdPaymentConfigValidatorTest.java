@@ -5,10 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.interfaces.RSAPrivateCrtKey;
+import java.security.spec.RSAPrivateKeySpec;
 import java.util.Base64;
 
 import org.junit.jupiter.api.Test;
@@ -161,10 +164,25 @@ class ProdPaymentConfigValidatorTest {
     @Test
     void apiV3KeyLengthAndPlaceholderFeaturesAreChecked() {
         for (String badKey : new String[] {"0123456789ABCDEF0123456789ABCDE", "0123456789ABCDEF0123456789ABCDEFG",
-                key32("test-key-"), key32("mock-key-"), key32("placeholder-")}) {
+                key32("test-key-"), key32("mock-key-"), key32("placeholder-"), " ", null}) {
             WechatPayProperties w = validWechat();
             w.setApiV3Key(badKey);
             assertRejected(validPay(), w, validAlipay(), "wechat.pay.api-v3-key");
+        }
+    }
+
+    @Test
+    void nonCrtMerchantPrivateKeyIsRejected() {
+        try {
+            RSAPrivateCrtKey crt = (RSAPrivateCrtKey) MERCHANT.getPrivate();
+            PrivateKey nonCrt = KeyFactory.getInstance("RSA")
+                    .generatePrivate(new RSAPrivateKeySpec(crt.getModulus(), crt.getPrivateExponent()));
+            assertFalse(nonCrt instanceof RSAPrivateCrtKey, "测试夹具必须构造非 RSAPrivateCrtKey 私钥");
+            WechatPayProperties w = validWechat();
+            w.setMerchantPrivateKey(b64Private(nonCrt));
+            assertRejected(validPay(), w, validAlipay(), "必须为完整 RSA CRT 私钥");
+        } catch (Exception e) {
+            throw new IllegalStateException("构造非 CRT RSA 私钥失败", e);
         }
     }
 

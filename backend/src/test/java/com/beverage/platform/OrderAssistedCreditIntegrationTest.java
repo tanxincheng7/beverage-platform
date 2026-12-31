@@ -2,51 +2,36 @@ package com.beverage.platform;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.util.Map;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 
-import com.beverage.platform.common.exception.BizException;
-import com.beverage.platform.common.exception.ErrorCode;
-import com.beverage.platform.common.spi.CreditFreezeResult;
 import com.beverage.platform.common.spi.CreditOrderSpi;
 
 import tools.jackson.databind.JsonNode;
 
 /**
- * 验收场景 2：模式 A 代下单 + OWNER/STAFF 权限 + 赊销二次校验（CreditOrderSpi 测试替身）直达 PAID_WAIT_PICK。
+ * 验收场景 2：模式 A 代下单 + OWNER/STAFF 权限 + 真实 CreditOrderSpi（credit 模块）二次校验冻结直达 PAID_WAIT_PICK；
+ * 逾期账单存在时确认瞬间重新判定并拒绝；取消释放冻结；出库切账生成月结账单。
  */
 class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
 
     @Autowired
     private CreditOrderSpi creditOrderSpi;
 
-    @BeforeEach
-    void resetCreditSpi() {
-        Mockito.reset(creditOrderSpi);
-    }
-
     private static final long OWNER = 9681;
     private static final long STAFF = 9683;
     private static final long SALESMAN = 9684;
     private static final long OTHER_SALESMAN = 9685;
     private static final long STORE = 9301;
+    private static final long CREDIT_ACCOUNT_ID = 9001;
 
     private void seedBase() {
         seedWarehouse(WH_DEFAULT, "默认总厂仓", "FACTORY", "330000", "330100", 1, "ENABLED");
@@ -60,6 +45,12 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         createMember(STORE * 10 + 2, STORE, STAFF, "STAFF", "ENABLED", 0, "ORDER_VIEW");
         seedOrderProduct(8500, "代下单饮料", bd("10.00"), 1);
         seedStock(WH_DEFAULT, 8500, 10, 0, 10, 0);
+        jdbcTemplate.update("""
+                INSERT INTO biz_credit_account
+                    (id, account_no, store_id, total_credit, used_amount, frozen_amount, available_amount,
+                     status, manual_frozen, overdue_locked, version, create_by, update_by, deleted)
+                VALUES (?, 'CA9001', ?, 100.00, 0.00, 0.00, 100.00, 'NORMAL', 0, 0, 0, ?, ?, 0)
+                """, CREDIT_ACCOUNT_ID, STORE, OWNER, OWNER);
     }
 
     private String assistedJson(long skuId, int qty, String settlementType, String payChannel) {
@@ -68,23 +59,13 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
                 + (payChannel == null ? "" : ",\"payChannel\":\"" + payChannel + "\"") + "}";
     }
 
-    private static ErrorCode creditError(String code, String message, int status) {
-        return new ErrorCode() {
-            @Override
-            public String code() {
-                return code;
-            }
+    private int count(String sql, Object... args) {
+        Integer value = jdbcTemplate.queryForObject(sql, Integer.class, args);
+        return value == null ? 0 : value;
+    }
 
-            @Override
-            public String message() {
-                return message;
-            }
-
-            @Override
-            public int httpStatus() {
-                return status;
-            }
-        };
+    private BigDecimal decimal(String sql, Object... args) {
+        return jdbcTemplate.queryForObject(sql, BigDecimal.class, args);
     }
 
     @Test
@@ -119,8 +100,10 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
                 && data.path("miniProgramPath").asText().contains("shareToken=" + shareToken));
         assertTrue(!data.path("lockExpireTime").isNull());
         assertEquals(3, intField(stockRow(WH_DEFAULT, 8500), "locked_qty"));
-        // 赊销未确认前不得调用授信冻结
-        verify(creditOrderSpi, never()).freezeForConfirm(anyLong(), anyLong(), any(), anyLong());
+        // 赊销未确认前不得产生冻结流水/额度变更
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_credit_ledger WHERE order_id = ?", orderId));
+        assertEquals(0, bd("0.00").compareTo(
+                decimal("SELECT frozen_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
 
         // STAFF 确认赊销 → 403 AUTH_403_002（@RequireStoreOwner）
         HttpResponse<String> staffConfirm = postJson("/api/v1/store/orders/" + orderId + "/confirm-credit",
@@ -134,9 +117,7 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         assertEquals(403, badToken.statusCode(), badToken.body());
         assertEquals("ORDER_403_002", parse(badToken.body()).path("code").asText());
 
-        // OWNER 正确确认：CreditOrderSpi 二次校验并冻结，订单直达 PAID_WAIT_PICK（不经 WAIT_PAY）
-        when(creditOrderSpi.freezeForConfirm(anyLong(), anyLong(), any(BigDecimal.class), anyLong()))
-                .thenAnswer(inv -> new CreditFreezeResult(9001L, inv.getArgument(2)));
+        // OWNER 正确确认：真实 CreditOrderSpi 二次校验并冻结，订单直达 PAID_WAIT_PICK（不经 WAIT_PAY）
         HttpResponse<String> confirmed = postJsonWithHeaders(
                 "/api/v1/store/orders/" + orderId + "/confirm-credit",
                 "{\"shareToken\":\"" + shareToken + "\"}", ownerToken,
@@ -148,23 +129,34 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         assertEquals(OWNER, cData.path("ownerConfirmUserId").asLong());
         assertTrue(!cData.path("ownerConfirmTime").isNull());
         assertEquals("10.1.2.3", cData.path("ownerConfirmIp").asText());
-        assertEquals(9001L, cData.path("creditAccountId").asLong());
+        assertEquals(CREDIT_ACCOUNT_ID, cData.path("creditAccountId").asLong());
         assertEquals("30.00", cData.path("creditFrozenAmount").asText());
         assertEquals("30.00", cData.path("paidAmount").asText());
         assertTrue(!cData.path("payTime").isNull());
         assertEquals("ASSISTED", cData.path("source").asText());
-        verify(creditOrderSpi, times(1)).freezeForConfirm(eq(orderId), eq(STORE), eq(bd("30.00")), eq(OWNER));
+        assertEquals(1, count("SELECT COUNT(*) FROM biz_credit_ledger WHERE order_id = ? AND biz_type = 'CREDIT_FREEZE' "
+                + "AND idempotent_key = ?", orderId, "credit:freeze:" + orderId));
+        assertEquals(0, bd("30.00").compareTo(
+                decimal("SELECT frozen_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
+        assertEquals(0, bd("70.00").compareTo(
+                decimal("SELECT available_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
         assertNotNull(jdbcTemplate.queryForObject(
                 "SELECT last_order_at FROM biz_store WHERE id = ?", LocalDateTime.class, STORE));
 
-        // 授信被锁（SPI 抛 CREDIT_409_002）：拦截且订单保持 WAIT_OWNER_CONFIRM
+        // 逾期账单存在：确认瞬间必须重新执行逾期判定（统一 DB SQL）→ 409 CREDIT_409_002，
+        // 账户置 OVERDUE_LOCKED 且订单保持 WAIT_OWNER_CONFIRM、库存保持锁定
+        jdbcTemplate.update("""
+                INSERT INTO biz_credit_bill
+                    (id, bill_no, account_id, store_id, bill_month, due_date, total_amount, paid_amount,
+                     unpaid_amount, status, overdue_flag, version, deleted)
+                VALUES (9101, 'BILL9101', ?, ?, '2026-11', DATE_SUB(CURDATE(), INTERVAL 10 DAY),
+                        10.00, 0.00, 10.00, 'WAIT_REPAYMENT', 0, 0, 0)
+                """, CREDIT_ACCOUNT_ID, STORE);
         HttpResponse<String> created2 = postJson("/api/v1/sfa/orders/assisted",
                 assistedJson(8500, 2, "CREDIT", null), salesmanToken);
         assertEquals(200, created2.statusCode(), created2.body());
         long orderId2 = parse(created2.body()).path("data").path("orderId").asLong();
         String shareToken2 = parse(created2.body()).path("data").path("shareToken").asText();
-        when(creditOrderSpi.freezeForConfirm(anyLong(), anyLong(), any(BigDecimal.class), anyLong()))
-                .thenThrow(new BizException(creditError("CREDIT_409_002", "授信账户已逾期锁定，请先结清逾期账单", 409)));
         HttpResponse<String> lockedConfirm = postJson("/api/v1/store/orders/" + orderId2 + "/confirm-credit",
                 "{\"shareToken\":\"" + shareToken2 + "\"}", ownerToken);
         assertEquals(409, lockedConfirm.statusCode(), lockedConfirm.body());
@@ -172,6 +164,10 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         JsonNode lockedOrder = parse(get("/api/v1/store/orders/" + orderId2, ownerToken).body()).path("data");
         assertEquals("WAIT_OWNER_CONFIRM", lockedOrder.path("status").asText());
         assertEquals(5, intField(stockRow(WH_DEFAULT, 8500), "locked_qty")); // 3 + 2 保持锁定不回滚
+        // 失败确认事务整体回滚：订单仍 WAIT_OWNER_CONFIRM、无冻结流水、账户保持原状态（不依赖缓存 status 放行）
+        assertEquals("NORMAL", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_credit_account WHERE id = ?", String.class, CREDIT_ACCOUNT_ID));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_credit_ledger WHERE order_id = ?", orderId2));
     }
 
     @Test
@@ -199,8 +195,6 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         String ownerToken = loginAndGetToken("13900009681");
         String salesmanToken = loginAndGetToken("13900009684");
         String whToken = loginAndGetToken("13900009680");
-        when(creditOrderSpi.freezeForConfirm(anyLong(), anyLong(), any(BigDecimal.class), anyLong()))
-                .thenAnswer(inv -> new CreditFreezeResult(9002L, inv.getArgument(2)));
 
         // 赊销单 1：确认冻结 → PAID_WAIT_PICK → 老板秒退 → CANCELLED + 释放库存 + 授信解冻
         HttpResponse<String> created1 = postJson("/api/v1/sfa/orders/assisted",
@@ -213,6 +207,8 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         assertEquals(200, confirmed1.statusCode(), confirmed1.body());
         assertEquals("PAID_WAIT_PICK", parse(confirmed1.body()).path("data").path("status").asText());
         assertEquals(2, intField(stockRow(WH_DEFAULT, 8500), "locked_qty"));
+        assertEquals(0, bd("20.00").compareTo(
+                decimal("SELECT frozen_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
 
         HttpResponse<String> cancelled = postEmpty("/api/v1/store/orders/" + orderId1 + "/cancel", ownerToken);
         assertEquals(200, cancelled.statusCode(), cancelled.body());
@@ -221,9 +217,14 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         assertEquals("SELF_INSTANT_REFUND", cancelData.path("cancelType").asText());
         assertEquals(0, intField(stockRow(WH_DEFAULT, 8500), "locked_qty"));
         assertEquals(10, intField(stockRow(WH_DEFAULT, 8500), "available_qty"));
-        verify(creditOrderSpi, times(1)).releaseFrozen(orderId1, "SELF_INSTANT_REFUND");
+        assertEquals(1, count("SELECT COUNT(*) FROM biz_credit_ledger WHERE order_id = ? AND biz_type = 'CREDIT_UNFREEZE' "
+                + "AND idempotent_key = ? AND change_amount = -20.00", orderId1, "credit:unfreeze:" + orderId1));
+        assertEquals(0, bd("0.00").compareTo(
+                decimal("SELECT frozen_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
+        assertEquals(0, bd("100.00").compareTo(
+                decimal("SELECT available_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
 
-        // 赊销单 2：确认 → 配货 → 出库 → 通知 CreditOrderSpi.onOrderShipped
+        // 赊销单 2：确认 → 配货 → 出库 → 真实 CreditOrderSpi.onOrderShipped 切账生成消费账单
         HttpResponse<String> created2 = postJson("/api/v1/sfa/orders/assisted",
                 assistedJson(8500, 3, "CREDIT", null), salesmanToken);
         assertEquals(200, created2.statusCode(), created2.body());
@@ -244,7 +245,29 @@ class OrderAssistedCreditIntegrationTest extends OrderIntegrationTestSupport {
         assertEquals("SHIPPED", shippedData.path("status").asText());
         assertEquals(7, intField(stockRow(WH_DEFAULT, 8500), "physical_qty"));
         assertEquals(0, intField(stockRow(WH_DEFAULT, 8500), "locked_qty"));
-        verify(creditOrderSpi, times(1)).onOrderShipped(eq(orderId2), eq(STORE), eq(bd("30.00")),
-                any(LocalDateTime.class));
+
+        assertEquals(1, count("SELECT COUNT(*) FROM biz_credit_ledger WHERE order_id = ? AND biz_type = 'CREDIT_SHIP_DEDUCT' "
+                + "AND idempotent_key = ? AND change_amount = 30.00", orderId2, "credit:ship:" + orderId2));
+        assertEquals(0, bd("0.00").compareTo(
+                decimal("SELECT frozen_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
+        assertEquals(0, bd("30.00").compareTo(
+                decimal("SELECT used_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
+        assertEquals(0, bd("70.00").compareTo(
+                decimal("SELECT available_amount FROM biz_credit_account WHERE id = ?", CREDIT_ACCOUNT_ID)));
+        String billMonth = YearMonth.now().toString();
+        Long billId = jdbcTemplate.queryForObject(
+                "SELECT id FROM biz_credit_bill WHERE account_id = ? AND bill_month = ?", Long.class,
+                CREDIT_ACCOUNT_ID, billMonth);
+        assertNotNull(billId);
+        assertEquals(0, bd("30.00").compareTo(
+                decimal("SELECT total_amount FROM biz_credit_bill WHERE id = ?", billId)));
+        assertEquals(0, bd("30.00").compareTo(
+                decimal("SELECT unpaid_amount FROM biz_credit_bill WHERE id = ?", billId)));
+        assertEquals(1, count("SELECT COUNT(*) FROM biz_credit_bill_order WHERE bill_id = ? AND order_id = ? "
+                + "AND amount = 30.00 AND is_paid_off = 0", billId, orderId2));
+        assertEquals(billId, jdbcTemplate.queryForObject(
+                "SELECT bill_id FROM biz_order WHERE id = ?", Long.class, orderId2));
+        assertEquals(billMonth, jdbcTemplate.queryForObject(
+                "SELECT bill_month FROM biz_order WHERE id = ?", String.class, orderId2));
     }
 }

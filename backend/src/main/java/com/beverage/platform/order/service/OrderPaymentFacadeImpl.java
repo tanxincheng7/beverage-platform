@@ -208,6 +208,34 @@ public class OrderPaymentFacadeImpl implements OrderPaymentFacade {
         }
     }
 
+    @Override
+    @Transactional
+    public void bindCreditBill(Long orderId, Long billId, String billMonth) {
+        if (billId == null || billMonth == null || billMonth.isBlank()) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "账单信息不完整");
+        }
+        Order order = requireOrder(orderId);
+        if (order.getBillId() != null) {
+            if (order.getBillId().equals(billId) && billMonth.equals(order.getBillMonth())) {
+                return;
+            }
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "订单已关联其他账单");
+        }
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, orderId)
+                .eq(Order::getVersion, order.getVersion())
+                .isNull(Order::getBillId)
+                .set(Order::getBillId, billId)
+                .set(Order::getBillMonth, billMonth)
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            Order latest = requireOrder(orderId);
+            if (!billId.equals(latest.getBillId()) || !billMonth.equals(latest.getBillMonth())) {
+                throw new BizException(OrderErrorCode.STATUS_INVALID);
+            }
+        }
+    }
+
     private Order requireOrder(Long orderId) {
         Order order = orderId == null ? null : orderMapper.selectById(orderId);
         if (order == null) {

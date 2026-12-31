@@ -26,4 +26,7 @@ public interface OrderPaymentFacade {
 
     /** 财务驳回对公回单：仅 WAIT_PAY + WAIT_VERIFY -> offline_verify_status = REJECTED（允许重提回单/改用线上支付） */
     void markOfflineRejected(Long orderId);
+
+    /** 赊销出库切账：绑定订单所属月结账单（仅 bill_id IS NULL 时写入；同账单重复调用幂等） */
+    void bindCreditBill(Long orderId, Long billId, String billMonth);
 }

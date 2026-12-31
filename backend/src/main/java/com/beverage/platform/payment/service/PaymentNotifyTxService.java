@@ -82,7 +82,8 @@ public class PaymentNotifyTxService {
         if (affected == 1) {
             if (PaymentBizType.CREDIT_REPAY.name().equals(payment.getBizType())) {
                 creditRepaymentRouter.route(new CreditRepaymentNotify(payment.getId(), payment.getPaymentNo(),
-                        payment.getOutTradeNo(), transactionId, channel, PaymentAmounts.scale(payment.getAmount())));
+                        payment.getOutTradeNo(), transactionId, channel, PaymentAmounts.scale(payment.getAmount()),
+                        payment.getOrderId(), payment.getStoreId()));
                 markLogSuccess(notifyLogId, time);
                 return SettleResult.PROCESSED;
             }

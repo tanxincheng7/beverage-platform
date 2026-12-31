@@ -45,7 +45,8 @@ class ArchitectureGuardTest {
             Map.entry("warehouse", Set.of("product", "common")),
             Map.entry("order", Set.of("product", "warehouse", "customer", "common")),
             Map.entry("payment", Set.of("order", "common")),
-            Map.entry("credit", Set.of("order", "customer", "common")),
+            // Sprint 2 Task 2.1：credit 通过 payment.facade.CreditRepayPaymentFacade 发起 CREDIT_REPAY 线上还款支付（仅新增 credit -> payment，不放宽其他边界）
+            Map.entry("credit", Set.of("order", "customer", "payment", "common")),
             Map.entry("dist", Set.of("order", "credit", "common")),
             Map.entry("sfa", Set.of("customer", "product", "common")),
             Map.entry("invoice", Set.of("order", "common")),

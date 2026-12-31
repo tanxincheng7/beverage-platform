@@ -64,6 +64,7 @@ flowchart LR
     payment --> order
     credit --> order
     credit --> customer
+    credit --> payment
     dist --> order
     dist --> credit
     sfa --> customer

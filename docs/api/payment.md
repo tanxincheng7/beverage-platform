@@ -177,7 +177,7 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
   - `NOTPAY/PROCESSING` 或查单异常 → 保持 `PAYING` 待下次重试。
 - `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、**不存在任何 `biz_refund_record(payment_id = p.id)`**，且满足任一异常：
   - (a) 关联订单 `CANCELLED`（`EXISTS biz_order.status='CANCELLED'`）；
-  - (b) 同订单存在另一笔更早的 `SUCCESS/REFUNDED` 支付单（`EXISTS biz_payment_record p2 WHERE p2.order_id = p.order_id AND p2.id < p.id`）；**但订单处于 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 多支付单歧义态时不在 SQL 内自动退还**；
+  - (b) 同订单存在另一笔更早的 `SUCCESS/REFUNDED` 支付单（`EXISTS biz_payment_record p2 WHERE p2.order_id = p.order_id AND p2.id < p.id AND p2.biz_type = 'ORDER'`）；**但订单处于 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 多支付单歧义态时不在 SQL 内自动退还**；
   - (c) 订单处于 `REFUNDING` **且仅限整单取消秒退类型 `cancel_type = 'SELF_INSTANT_REFUND'`**（严禁误退 Sprint 2 部分退货 `AFTER_SALE_REFUND`）、订单 `update_time < NOW() - 2 分钟`（2 分钟缓冲，避免与正常同步 `createRefundAndTrigger` 竞态）、且该订单下 `SUCCESS/REFUNDED` 支付单恰好 1 笔。
   - 过滤条件全部下推 SQL 并单批 `LIMIT 200`；幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
   - 只读歧义告警：对 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 且存在 `>= 2` 笔 `SUCCESS/REFUNDED`（`biz_type=ORDER`）支付单、其中任一支付单缺少足额成功退款的极端异常单，打印 `ERROR` 结构化告警（`ALERT ambiguous refunding order ... orderId/successPaymentCount/reason`，不含敏感明文，扫描 `LIMIT 200`）提示人工介入，**不盲退、不新增 OrderStatus 枚举**。
@@ -187,14 +187,20 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
   - 网关异常 → `retry_count + 1`、`last_retry_time=now`、保持原状态，**同一退款单绝不换号重退**。
 
 ### 6.3 幂等键汇总
+
 | 场景 | 幂等键 |
 |---|---|
 | 发起支付 | `pay:{orderNo}:{channel}:{attemptNo}` |
+| 赊销还款线上支付（Sprint 2 Task 2.1） | `pay:{repaymentNo}:{channel}:{attemptNo}`（`biz_type=CREDIT_REPAY`，`order_id=repaymentId`、`order_no=repaymentNo`） |
 | 支付回调/补偿入账 | `pay:notify:{channel}:{transactionId}`（`biz_notify_log.idempotent_key`） |
 | 退款回调入账 | `pay:notify:{channel}:refund:{outRefundNo}`（`biz_notify_log.idempotent_key`） |
 | 迟到支付自动退款 | `refund:late-pay:{paymentId}`（`biz_refund_record.idempotent_key`；`out_refund_no = {paymentNo}:late`） |
 | 自助秒退退款单 | `order:instant-refund:{orderId}`（`biz_refund_record.idempotent_key`） |
 | 通用退款单 | 调用方传入 `refund:{returnId}:{refundType}` 等确定性键；`out_refund_no` 唯一索引二次兜底 |
+
+### 6.4 赊销还款支付接入（Sprint 2 Task 2.1）
+- `payment.facade.CreditRepayPaymentFacade.createPayment(CreditRepayPaymentCommand(repaymentId, repaymentNo, storeId, amount, channel, openid))`：供 `credit` 模块发起 `biz_type=CREDIT_REPAY` 支付（金额/单号由 credit 从还款单后端读取）。短事务 `PaymentRecordTxService.prepareCreditRepayPayment` 落/复用 `PAYING` 支付单（同还款单存在其他渠道 `PAYING` → `409 PAY_409_001`）→ 事务外渠道 `createPay` → 短事务 CAS 回写 `prepay_id` / `markPayFailed`。
+- `common.spi.CreditRepaymentNotify` 追加 `bizId`（=`biz_payment_record.order_id` 即 repaymentId）与 `storeId` 字段；`PaymentNotifyTxService.settlePaymentSuccess` 在 `casPaid` 成功且 `biz_type=CREDIT_REPAY` 时于同一事务内路由 `CreditRepaymentSpi.onRepaymentSuccess`（回调与 `PaymentCompensationService` 主动查单补偿共用），详见 `docs/api/credit.md` §3.1/§6。
 
 ## 7. 错误码（全部引用 `docs/03-ENUMS-AND-ERRORS.md` PAY 段，不新增错误码）
 
