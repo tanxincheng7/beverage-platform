@@ -33,23 +33,33 @@
 | `STORE_STAFF` | 门店店员/家属（`STAFF` 对应角色标识） |
 
 **StoreMemberRole**：`OWNER`、`STAFF`
+**StoreStaffPermission**（`biz_store_member.permissions`，逗号分隔，仅 `STAFF` 生效）：`ORDER_VIEW`（查看订单）、`ORDER_PLACE`（下单）
 **UserStatus**（`sys_user.status`）：`ENABLED`（正常）、`DISABLED`（禁用）、`DELETED`（账号注销）
 **StoreAuthStatus**（`biz_store.auth_status`）：`PENDING`（待审核/未认证，价格脱敏）、`APPROVED`、`REJECTED`
 **StoreStatus**（`biz_store.status`）：`ACTIVE`、`DISABLED`
+**StoreMemberStatus**（`biz_store_member.status`）：`ENABLED`、`DISABLED`
+**CustomerLevel**（`biz_store.customer_level`）：`STANDARD`（默认，预留 VIP/区域等级扩展）
 **NotifyChannel**：`SMS`、`WECHAT_TEMPLATE`、`IN_APP`
+> 说明：`biz_notify_log` 同时承载支付渠道回调接收日志（`biz_type=PAYMENT/REFUND`，Task 1.5）：此类日志的 `channel` 列存 `PaymentChannel` 枚举名（`WECHAT_JSAPI`/`WECHAT_APP`/`ALIPAY_APP`），幂等键见 §4 `pay:notify:{channel}:{transactionId}` 与 `pay:notify:{channel}:refund:{outRefundNo}`；通知发送类日志仍使用上述 `NotifyChannel`。
 **NotifyStatus**（`biz_notify_log.status`）：`PENDING`、`SUCCESS`、`FAILED`
 **HandoverBizType**（`biz_handover_log.biz_type`）：`STORE`、`ASSISTED_ORDER`、`COMMISSION`、`CREDIT_DEBT`、`ALL`
+**CustomerAuditBizType**（`biz_customer_audit_log.biz_type`）：`RECLAIM_PUBLIC_SEA`（公海回收）、`STORE_AUDIT`（认证审核）、`ASSIGN_SALESMAN`（认领/后台分配归属）、`MEMBER_ADD`（新增子账号）、`MEMBER_UPDATE`（子账号禁用启用/权限位变更）
 
 ### 2.2 商品 / 价格 / 买赠
 
 **ProductStatus**：`ON_SHELF`、`OFF_SHELF`（SPU 与 SKU 共用）
+**CategoryStatus**（`biz_category.status`）：`ENABLED`、`DISABLED`
+**AreaTargetType**（`biz_sku_area_rule.target_type`）：`SKU`、`SPU`
 **AreaRuleType**（`biz_sku_area_rule.rule_type`）：`ALLOW`、`DENY`（按省/市配置可见可售白/黑名单）
+**PromoRuleStatus**（`biz_promo_gift_rule.status`）：`ENABLED`、`DISABLED`
 **PriceType**（订单快照 `biz_order_item.price_type`，对应 4 级优先价）：
 `STORE_SPECIFIC`（单店专属价）> `TIER_REGION`（客户等级/区域价）> `LADDER`（整箱阶梯价）> `BASE`（整箱基础价）
 **GiftRuleType**（`biz_promo_gift_rule.rule_type`）：`BUY_X_GIFT_Y`（买 X 送 Y）、`FULL_AMOUNT_GIFT`（满额送）
 
 ### 2.3 仓库 / 库存
 
+**WarehouseType**（`biz_warehouse.type`）：`FACTORY`（总厂）、`REGION`（区域仓）
+**WarehouseStatus**（`biz_warehouse.status`）：`ENABLED`、`DISABLED`
 **StockLogType**（`biz_stock_log.log_type`）：
 `PURCHASE_IN`、`ORDER_LOCK`、`ORDER_RELEASE`、`ORDER_OUT`、`RETURN_GOOD_IN`、`RETURN_SCRAP_IN`、`TRANSFER_OUT`、`TRANSFER_IN`、`ADJUST`
 **TransferStatus**（`biz_stock_transfer.status`）：`WAIT_SHIP`（待调出）、`IN_TRANSIT`（在途）、`COMPLETED`、`CANCELLED`
@@ -89,6 +99,8 @@
 
 **SettlementType**（`biz_order.settlement_type`）：`CASH`（现结）、`CREDIT`（赊销）
 **PaymentStatus**（`biz_payment_record.status`）：`WAIT_PAY`、`PAYING`、`SUCCESS`、`FAILED`、`CLOSED`、`REFUNDED`
+**PaymentBizType**（`biz_payment_record.biz_type`，V4 新增）：`ORDER`（订单支付）、`CREDIT_REPAY`（Sprint 2 赊销还款回调路由，预留）
+**RefundBizType**（`biz_refund_record.biz_type`）：`ORDER_CANCEL`、`RETURN_GOODS`、`DAMAGE_REFUND`、`FREIGHT`
 **OfflineVerifyStatus**（`biz_payment_record.offline_verify_status` / `biz_order.offline_verify_status`）：`NOT_REQUIRED`、`WAIT_VERIFY`（待财务核销）、`VERIFIED`（已核销）、`REJECTED`
 **RefundType**（`biz_refund_record.refund_type`）：
 
@@ -192,34 +204,65 @@
 | `STORE_400_001` | 门店认证未通过，价格暂不展示 |
 | `STORE_403_001` | 门店归属校验失败 |
 | `STORE_404_001` | 门店不存在 |
+| `STORE_404_002` | 目标用户不存在或已禁用 |
+| `STORE_404_003` | 门店成员不存在 |
 | `STORE_409_001` | 该门店已绑定主账号 |
 | `STORE_409_002` | 跨区域绑定被禁止 |
+| `STORE_409_003` | 门店认证状态不允许该操作 |
+| `STORE_409_004` | 该门店已有归属业务员，不可认领/分配 |
+| `STORE_409_005` | 该用户已是本店成员 |
+| `STORE_409_006` | 门店主账号（OWNER）成员不允许被禁用或修改权限 |
 | `STORE_422_001` | 交接数据校验失败（存在在途订单/待结账单） |
+| `STORE_422_002` | 坐标必须为 gcj02 且经纬度需在合法范围内 |
+| `STORE_422_003` | STAFF 权限位不合法 |
+| `STORE_422_004` | 成员状态值不合法（仅 ENABLED/DISABLED） |
 
 #### PRODUCT
 | 错误码 | 消息 |
 |---|---|
+| `PRODUCT_403_001` | 无权操作该门店资源（归属校验失败） |
 | `PRODUCT_404_001` | 商品或 SKU 不存在 |
+| `PRODUCT_404_002` | 商品分类不存在 |
+| `PRODUCT_404_003` | 赠品规则不存在 |
+| `PRODUCT_404_004` | 常购记录不存在 |
 | `PRODUCT_409_001` | 商品已下架 |
+| `PRODUCT_409_002` | 编码已存在 |
+| `PRODUCT_409_003` | 存在关联子分类或商品，不可删除 |
 | `PRODUCT_422_001` | 收货地区不支持销售该商品 |
 | `PRODUCT_422_002` | 未达到起订量（MOQ） |
 | `PRODUCT_422_003` | 不满足混批规则 |
 | `PRODUCT_422_004` | 未满足买赠条件，赠品不可单独下单 |
+| `PRODUCT_422_005` | 商品参数配置不合法 |
 
 #### WAREHOUSE
 | 错误码 | 消息 |
 |---|---|
 | `WAREHOUSE_404_001` | 仓库不存在 |
+| `WAREHOUSE_404_002` | 库存记录不存在 |
+| `WAREHOUSE_404_003` | 调拨单不存在 |
+| `WAREHOUSE_404_004` | 运费模板不存在 |
+| `WAREHOUSE_404_005` | 覆盖区域记录不存在 |
 | `WAREHOUSE_409_001` | 该仓库不覆盖门店收货区域 |
 | `WAREHOUSE_409_002` | 可用库存不足 |
 | `WAREHOUSE_409_003` | 库存锁定已过期或已释放 |
 | `WAREHOUSE_409_004` | 库存并发冲突，请重试 |
+| `WAREHOUSE_409_005` | 调拨单状态不允许该操作 |
+| `WAREHOUSE_409_006` | 仓库存在覆盖区域或库存记录，不可删除 |
+| `WAREHOUSE_409_007` | 仓库编号或覆盖区域已存在 |
+| `WAREHOUSE_409_008` | 运费模板已停用 |
+| `WAREHOUSE_409_009` | 库存调整后不合法（physical < locked 或 available < 0） |
+| `WAREHOUSE_422_001` | 数量或参数不合法（qty 必须大于 0 等） |
+| `WAREHOUSE_422_002` | 调出仓与调入仓不能相同 |
+| `WAREHOUSE_422_003` | 运费模板配置不合法 |
+| `WAREHOUSE_422_004` | 仓库配置不合法 |
 
 #### ORDER
 | 错误码 | 消息 |
 |---|---|
-| `ORDER_404_001` | 订单不存在 |
 | `ORDER_403_001` | 无权操作该订单 |
+| `ORDER_403_002` | 代下单分享令牌无效 |
+| `ORDER_404_001` | 订单不存在 |
+| `ORDER_404_002` | 购物车项不存在 |
 | `ORDER_409_001` | 订单状态不允许该操作 |
 | `ORDER_409_002` | 订单已进入配货，禁止自助秒退，请走售后 |
 | `ORDER_409_003` | 对公转账已核销订单禁止自助秒退，请走售后退预存款或线下退回 |
@@ -227,6 +270,7 @@
 | `ORDER_409_005` | 结算时价格或库存已变动，请重新确认 |
 | `ORDER_422_001` | 代下单待确认订单已过期 |
 | `ORDER_422_002` | 该订单类型不支持当前操作 |
+| `ORDER_422_003` | 配送信息不合法（物流单号/签收凭证等） |
 
 #### RETURN
 | 错误码 | 消息 |
@@ -309,7 +353,9 @@
 | `biz_prepay_ledger` 入账 | `prepay:in:{bizType}:{bizId}` | 充值/对公售后退预存 |
 | `biz_prepay_ledger` 出账 | `prepay:out:{bizType}:{bizId}` | 退款转出/抵扣还款 |
 | `biz_payment_record`（支付单） | `pay:{orderNo}:{channel}:{attemptNo}` | 发起支付（同一订单同渠道同次尝试唯一） |
-| `biz_payment_record` 回调处理 | `pay:notify:{channel}:{transactionId}` | 渠道回调幂等（`biz_notify_log.idempotent_key` 同格式） |
+| `biz_payment_record` 回调处理 | `pay:notify:{channel}:{transactionId}` | 渠道回调/主动查单补偿幂等（`biz_notify_log.idempotent_key` 同格式；`channel` 为 `PaymentChannel` 枚举名） |
+| 退款回调处理（Task 1.5） | `pay:notify:{channel}:refund:{outRefundNo}` | 微信退款回调幂等（`biz_notify_log.idempotent_key`；同一商户退款单号仅入账一次） |
+| 迟到支付自动退款（Task 1.5） | `refund:late-pay:{paymentId}` | 订单已离开 `WAIT_PAY`（已取消/已由其他支付单成功支付）后线上扣款成功自动原路退款（`biz_refund_record.idempotent_key`；`out_refund_no={paymentNo}:late`；按 `payment_id` 核验上限，一支付单一次） |
 | `biz_refund_record`（退款单） | `refund:{returnId}:{refundType}` 或 `refund:{returnId}:freight` | 退货退款 / 运费退款（一退货单同类型仅一次） |
 | 自助秒退 | `order:instant-refund:{orderId}` | 订单级幂等（订单状态流转为 CAS，二次防线） |
 | 赠品扣减累计 | 表内 `UNIQUE(order_id, gift_line_id)` | 替代 idempotent_key，按行累计更新 |
@@ -319,6 +365,7 @@
 | 提现申请 | `withdraw:{userId}:{requestNo}` | 提现防重复提交 |
 | 定时任务锁 | `job:{jobName}:{bizDate}` | 定时任务当天幂等（如自动收货、逾期锁定） |
 | 拜访打卡 | `visit:{salesmanId}:{storeId}:{punchDate}`（同日同店一次，可配当天多次则加 `:{seq}`） | 打卡防重复 |
+| `biz_stock_log` 库存流水 | `stock:{logType}:{bizNo}:{warehouseId}:{skuId}`；改派换仓专用 `stock:REASSIGN_RELEASE:{bizNo}:{fromWh}:{toWh}:{skuId}` / `stock:REASSIGN_LOCK:{bizNo}:{fromWh}:{toWh}:{skuId}` | 锁库/释放/出库/入库/报损隔离/调拨/盘点调整/改派；**logType 段为大写枚举名（如 `ORDER_LOCK`）**，`bizNo` 在改派场景须为单次改派动作唯一单号（如 `orderNo:reassignSeq`） |
 | 发票申请 | `invoice:{orderIdsHash}` | 同批订单仅可提交一次有效申请 |
 
 **约束**：

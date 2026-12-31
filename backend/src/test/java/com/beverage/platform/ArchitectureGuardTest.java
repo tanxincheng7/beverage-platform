@@ -49,7 +49,8 @@ class ArchitectureGuardTest {
             Map.entry("dist", Set.of("order", "credit", "common")),
             Map.entry("sfa", Set.of("customer", "product", "common")),
             Map.entry("invoice", Set.of("order", "common")),
-            Map.entry("job", Set.of("order", "credit", "dist", "customer", "common")));
+            // Task 1.6 M4 红队修复：job 调度器需要调用 payment.facade.PaymentCompensationFacade（仅新增 job -> payment，不放宽任何其他边界）
+            Map.entry("job", Set.of("order", "credit", "dist", "customer", "payment", "common")));
 
     private static final ArchCondition<JavaField> NOT_FLOAT_OR_DOUBLE =
             new ArchCondition<>("不得使用 float / double（含包装类型）") {
