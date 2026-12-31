@@ -21,6 +21,7 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
     @BeforeEach
     void cleanOrderFixtures() {
         cleanCreditFixtures();
+        cleanReturnFixtures();
         jdbcTemplate.update("DELETE FROM biz_refund_record");
         jdbcTemplate.update("DELETE FROM biz_payment_record");
         jdbcTemplate.update("DELETE FROM biz_notify_log");
@@ -57,6 +58,7 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
     @AfterEach
     void cleanOrderRowsAfterEach() {
         cleanCreditFixtures();
+        cleanReturnFixtures();
         jdbcTemplate.update("DELETE FROM biz_refund_record");
         jdbcTemplate.update("DELETE FROM biz_payment_record");
         jdbcTemplate.update("DELETE FROM biz_notify_log");
@@ -74,6 +76,15 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     protected BigDecimal bd(String value) {
         return new BigDecimal(value);
+    }
+
+    /** 清理售后/退货全部测试数据与退货完成钩子记录（须在订单/明细删除前执行） */
+    protected void cleanReturnFixtures() {
+        jdbcTemplate.update("DELETE FROM biz_return_gift_debt");
+        jdbcTemplate.update("DELETE FROM biz_return_gift_deduct");
+        jdbcTemplate.update("DELETE FROM biz_return_item");
+        jdbcTemplate.update("DELETE FROM biz_return_order");
+        com.beverage.platform.testsupport.TestOrderReturnCompletedHookRecorder.reset();
     }
 
     /** 清理赊销/预存全部测试数据与测试钩子记录（集成测试串行共享单库） */

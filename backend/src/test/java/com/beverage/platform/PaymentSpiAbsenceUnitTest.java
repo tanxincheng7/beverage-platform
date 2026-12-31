@@ -85,7 +85,8 @@ class PaymentSpiAbsenceUnitTest {
         when(paymentRecordMapper.casPaid(anyLong(), any(), any())).thenReturn(1);
 
         PaymentNotifyTxService service = new PaymentNotifyTxService(paymentRecordMapper, refundRecordMapper,
-                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), mock(RefundTxService.class));
+                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), mock(RefundTxService.class),
+                mock(ObjectProvider.class));
 
         BizException ex = assertThrows(BizException.class, () -> service.settlePaymentSuccess(77L, 1L,
                 "WECHAT_JSAPI", "TXN-CREDIT-1", new BigDecimal("10.00"), LocalDateTime.now()));
@@ -118,7 +119,8 @@ class PaymentSpiAbsenceUnitTest {
         when(paymentRecordMapper.casPaid(anyLong(), any(), any())).thenReturn(1);
 
         PaymentNotifyTxService service = new PaymentNotifyTxService(paymentRecordMapper, refundRecordMapper,
-                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), mock(RefundTxService.class));
+                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), mock(RefundTxService.class),
+                mock(ObjectProvider.class));
 
         var result = service.settlePaymentSuccess(88L, 2L, "ALIPAY_APP", "TXN-CREDIT-2",
                 new BigDecimal("12.50"), LocalDateTime.now());
@@ -169,7 +171,8 @@ class PaymentSpiAbsenceUnitTest {
         when(refundTxService.ensureLatePaymentRefund(payment)).thenReturn(outbox);
 
         PaymentNotifyTxService service = new PaymentNotifyTxService(paymentRecordMapper, refundRecordMapper,
-                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), refundTxService);
+                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), refundTxService,
+                mock(ObjectProvider.class));
 
         PaymentNotifyTxService.SettleResult result = service.settlePaymentSuccess(99L, 3L, "WECHAT_JSAPI",
                 "TXN-DUP", new BigDecimal("10.00"), LocalDateTime.now());
@@ -210,7 +213,8 @@ class PaymentSpiAbsenceUnitTest {
         when(refundTxService.ensureLatePaymentRefund(payment)).thenReturn(outbox);
 
         PaymentNotifyTxService service = new PaymentNotifyTxService(paymentRecordMapper, refundRecordMapper,
-                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), refundTxService);
+                notifyLogMapper, orderPaymentFacade, new CreditRepaymentRouter(provider), refundTxService,
+                mock(ObjectProvider.class));
 
         PaymentNotifyTxService.SettleResult result = service.settlePaymentSuccess(99L, 3L, "WECHAT_JSAPI",
                 "TXN-DUP", new BigDecimal("10.00"), LocalDateTime.now());

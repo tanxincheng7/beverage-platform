@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -12,9 +13,12 @@ import org.springframework.transaction.annotation.Transactional;
 import com.beverage.platform.common.enums.OrderStatus;
 import com.beverage.platform.common.enums.PaymentBizType;
 import com.beverage.platform.common.enums.PaymentStatus;
+import com.beverage.platform.common.enums.RefundBizType;
 import com.beverage.platform.common.enums.RefundStatus;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.spi.CreditRepaymentNotify;
+import com.beverage.platform.common.spi.ReturnRefundCompletedEvent;
+import com.beverage.platform.common.spi.ReturnRefundCompletedHook;
 import com.beverage.platform.order.facade.OrderPaymentFacade;
 import com.beverage.platform.order.facade.OrderPaymentSnapshot;
 import com.beverage.platform.payment.entity.PaymentRecord;
@@ -22,7 +26,6 @@ import com.beverage.platform.payment.entity.RefundRecord;
 import com.beverage.platform.payment.error.PaymentErrorCode;
 import com.beverage.platform.payment.mapper.NotifyLogMapper;
 import com.beverage.platform.payment.mapper.PaymentRecordMapper;
-import com.beverage.platform.payment.entity.RefundRecord;
 import com.beverage.platform.payment.mapper.RefundRecordMapper;
 import com.beverage.platform.payment.support.PaymentAmounts;
 
@@ -41,16 +44,19 @@ public class PaymentNotifyTxService {
     private final OrderPaymentFacade orderPaymentFacade;
     private final CreditRepaymentRouter creditRepaymentRouter;
     private final RefundTxService refundTxService;
+    private final ObjectProvider<ReturnRefundCompletedHook> returnRefundCompletedHookProvider;
 
     public PaymentNotifyTxService(PaymentRecordMapper paymentRecordMapper, RefundRecordMapper refundRecordMapper,
                                   NotifyLogMapper notifyLogMapper, OrderPaymentFacade orderPaymentFacade,
-                                  CreditRepaymentRouter creditRepaymentRouter, RefundTxService refundTxService) {
+                                  CreditRepaymentRouter creditRepaymentRouter, RefundTxService refundTxService,
+                                  ObjectProvider<ReturnRefundCompletedHook> returnRefundCompletedHookProvider) {
         this.paymentRecordMapper = paymentRecordMapper;
         this.refundRecordMapper = refundRecordMapper;
         this.notifyLogMapper = notifyLogMapper;
         this.orderPaymentFacade = orderPaymentFacade;
         this.creditRepaymentRouter = creditRepaymentRouter;
         this.refundTxService = refundTxService;
+        this.returnRefundCompletedHookProvider = returnRefundCompletedHookProvider;
     }
 
     public enum SettleResult {
@@ -164,11 +170,20 @@ public class PaymentNotifyTxService {
                 if (payAffected != 1) {
                     throw new BizException(PaymentErrorCode.REFUND_EXCEEDS);
                 }
-                // 仅整单原路退款（订单处于 REFUNDING）才回写订单 REFUNDED；部分退款/迟到支付自动退款仅回写支付单
+                // 仅整单自助秒退（订单处于 REFUNDING 且非售后退货退款）才回写订单 REFUNDED；
+                // 部分退款/售后退货退款/迟到支付自动退款仅回写支付单，绝不误改订单状态
                 OrderPaymentSnapshot order = orderPaymentFacade.getOrderForPayment(refund.getOrderId());
-                if (OrderStatus.REFUNDING.name().equals(order.status())) {
+                if (OrderStatus.REFUNDING.name().equals(order.status()) && refund.getReturnId() == null) {
                     orderPaymentFacade.markRefundCompleted(refund.getOrderId(),
                             PaymentAmounts.scale(refund.getRefundAmount()));
+                }
+                if (refund.getReturnId() != null && isAfterSaleRefund(refund.getBizType())) {
+                    ReturnRefundCompletedHook hook = returnRefundCompletedHookProvider.getIfAvailable();
+                    if (hook != null) {
+                        hook.onReturnRefundCompleted(new ReturnRefundCompletedEvent(refund.getReturnId(),
+                                refund.getOrderId(), refund.getId(), refund.getBizType(),
+                                PaymentAmounts.scale(refund.getRefundAmount()), time));
+                    }
                 }
             }
             markLogSuccess(notifyLogId, LocalDateTime.now());
@@ -197,6 +212,11 @@ public class PaymentNotifyTxService {
             // 已 SUCCESS 的退款不被迟到失败回调改写；已 FAILED 幂等
         }
         markLogSuccess(notifyLogId, LocalDateTime.now());
+    }
+
+    private static boolean isAfterSaleRefund(String bizType) {
+        return RefundBizType.RETURN_GOODS.name().equals(bizType)
+                || RefundBizType.DAMAGE_REFUND.name().equals(bizType);
     }
 
     private void markLogSuccess(Long notifyLogId, LocalDateTime time) {
