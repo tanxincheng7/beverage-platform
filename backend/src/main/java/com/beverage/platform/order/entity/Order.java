@@ -75,6 +75,7 @@ public class Order {
     private Integer reassignSeq;
     private Long pickBy;
     private LocalDateTime autoReceiveAt;
+    private LocalDateTime afterSaleExpireAt;
     private Integer printCount;
     private String logisticsNo;
     private String driverName;
@@ -200,6 +201,8 @@ public class Order {
     public void setPickBy(Long pickBy) { this.pickBy = pickBy; }
     public LocalDateTime getAutoReceiveAt() { return autoReceiveAt; }
     public void setAutoReceiveAt(LocalDateTime autoReceiveAt) { this.autoReceiveAt = autoReceiveAt; }
+    public LocalDateTime getAfterSaleExpireAt() { return afterSaleExpireAt; }
+    public void setAfterSaleExpireAt(LocalDateTime afterSaleExpireAt) { this.afterSaleExpireAt = afterSaleExpireAt; }
     public Integer getPrintCount() { return printCount; }
     public void setPrintCount(Integer printCount) { this.printCount = printCount; }
     public String getLogisticsNo() { return logisticsNo; }

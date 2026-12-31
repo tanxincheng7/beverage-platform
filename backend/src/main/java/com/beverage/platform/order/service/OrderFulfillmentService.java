@@ -26,8 +26,13 @@ import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.CreditFreezeResult;
 import com.beverage.platform.common.spi.CreditOrderSpi;
+import com.beverage.platform.common.spi.OrderShippedCommissionEvent;
+import com.beverage.platform.common.spi.OrderShippedCommissionHook;
+import com.beverage.platform.common.spi.OrderShippedCommissionItem;
 import com.beverage.platform.common.spi.StoreContextProvider;
 import com.beverage.platform.common.spi.StoreLastOrderUpdater;
+import com.beverage.platform.customer.facade.StoreSnapshotFacade;
+import com.beverage.platform.customer.facade.StoreSnapshotInfo;
 import com.beverage.platform.order.dto.ConfirmDeliveryRequest;
 import com.beverage.platform.order.dto.DeliverySlipItemVo;
 import com.beverage.platform.order.dto.DeliverySlipVo;
@@ -56,6 +61,8 @@ public class OrderFulfillmentService {
     private final StoreContextProvider storeContextProvider;
     private final StoreLastOrderUpdater storeLastOrderUpdater;
     private final ObjectProvider<CreditOrderSpi> creditSpiProvider;
+    private final ObjectProvider<OrderShippedCommissionHook> commissionHookProvider;
+    private final StoreSnapshotFacade storeSnapshotFacade;
     private final JdbcTemplate jdbcTemplate;
 
     public OrderFulfillmentService(OrderMapper orderMapper,
@@ -65,6 +72,8 @@ public class OrderFulfillmentService {
                                    StoreContextProvider storeContextProvider,
                                    StoreLastOrderUpdater storeLastOrderUpdater,
                                    ObjectProvider<CreditOrderSpi> creditSpiProvider,
+                                   ObjectProvider<OrderShippedCommissionHook> commissionHookProvider,
+                                   StoreSnapshotFacade storeSnapshotFacade,
                                    JdbcTemplate jdbcTemplate) {
         this.orderMapper = orderMapper;
         this.orderQueryService = orderQueryService;
@@ -73,6 +82,8 @@ public class OrderFulfillmentService {
         this.storeContextProvider = storeContextProvider;
         this.storeLastOrderUpdater = storeLastOrderUpdater;
         this.creditSpiProvider = creditSpiProvider;
+        this.commissionHookProvider = commissionHookProvider;
+        this.storeSnapshotFacade = storeSnapshotFacade;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -175,6 +186,7 @@ public class OrderFulfillmentService {
                 .set(Order::getStatus, OrderStatus.SHIPPED.name())
                 .set(Order::getShippedTime, now)
                 .set(Order::getAutoReceiveAt, autoReceiveAt)
+                .set(Order::getAfterSaleExpireAt, autoReceiveAt)
                 .set(Order::getLogisticsNo, logisticsNo)
                 .set(Order::getDriverName, driverName)
                 .set(Order::getDriverPlate, driverPlate)
@@ -190,6 +202,20 @@ public class OrderFulfillmentService {
         }
         if (creditOrder) {
             creditSpi.onOrderShipped(orderId, order.getStoreId(), order.getTotalAmount(), now);
+        }
+        OrderShippedCommissionHook commissionHook = commissionHookProvider.getIfAvailable();
+        if (commissionHook != null) {
+            StoreSnapshotInfo store = storeSnapshotFacade.getStoreSnapshot(order.getStoreId());
+            List<OrderShippedCommissionItem> commissionItems = items.stream()
+                    .map(i -> new OrderShippedCommissionItem(i.getItemType(), i.getSkuId(), i.getSkuName(),
+                            i.getQty(), OrderItemSupport.scale(i.getUnitPrice()),
+                            OrderItemSupport.scale(i.getLineAmount())))
+                    .toList();
+            commissionHook.onOrderShipped(new OrderShippedCommissionEvent(orderId, order.getOrderNo(),
+                    order.getStoreId(), store == null ? null : store.ownerUserId(), order.getUserId(),
+                    order.getSalesmanId(), order.getSettlementType(), order.getPayChannel(),
+                    OrderItemSupport.scale(order.getGoodsAmount()), OrderItemSupport.scale(order.getFreightAmount()),
+                    OrderItemSupport.scale(order.getTotalAmount()), now, autoReceiveAt, commissionItems));
         }
         return orderQueryService.detailById(orderId);
     }

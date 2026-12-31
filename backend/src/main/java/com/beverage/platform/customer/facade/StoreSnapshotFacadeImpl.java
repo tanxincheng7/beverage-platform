@@ -23,6 +23,7 @@ public class StoreSnapshotFacadeImpl implements StoreSnapshotFacade {
         return new StoreSnapshotInfo(store.getId(), store.getStoreNo(), store.getStoreName(), store.getContactName(),
                 store.getContactPhone(), store.getProvinceCode(), store.getProvinceName(), store.getCityCode(),
                 store.getCityName(), store.getDistrictCode(), store.getDistrictName(), store.getAddress(),
-                store.getLng(), store.getLat(), store.getSalesmanId(), store.getCustomerLevel(), store.getAuthStatus());
+                store.getLng(), store.getLat(), store.getSalesmanId(), store.getCustomerLevel(),
+                store.getAuthStatus(), store.getOwnerUserId());
     }
 }

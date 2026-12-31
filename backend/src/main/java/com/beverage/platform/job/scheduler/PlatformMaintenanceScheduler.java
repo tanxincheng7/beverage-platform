@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 
 import com.beverage.platform.credit.facade.CreditMaintenanceFacade;
 import com.beverage.platform.customer.facade.CustomerMaintenanceFacade;
+import com.beverage.platform.dist.facade.DistMaintenanceFacade;
 import com.beverage.platform.order.facade.OrderMaintenanceFacade;
 import com.beverage.platform.payment.facade.PaymentCompensationFacade;
 
@@ -39,23 +40,27 @@ public class PlatformMaintenanceScheduler {
     public static final String LOCK_CUSTOMER_PUBLIC_SEA = "job:customer-public-sea-reclaim";
     public static final String LOCK_CREDIT_OVERDUE_SCAN = "job:credit-overdue-scan";
     public static final String LOCK_CREDIT_REPAY_REMIND = "job:credit-repay-remind";
+    public static final String LOCK_DIST_COMMISSION_UNLOCK = "job:dist-commission-unlock";
 
     private final DataSource dataSource;
     private final PaymentCompensationFacade paymentCompensationFacade;
     private final OrderMaintenanceFacade orderMaintenanceFacade;
     private final CustomerMaintenanceFacade customerMaintenanceFacade;
     private final CreditMaintenanceFacade creditMaintenanceFacade;
+    private final DistMaintenanceFacade distMaintenanceFacade;
 
     public PlatformMaintenanceScheduler(DataSource dataSource,
                                         PaymentCompensationFacade paymentCompensationFacade,
                                         OrderMaintenanceFacade orderMaintenanceFacade,
                                         CustomerMaintenanceFacade customerMaintenanceFacade,
-                                        CreditMaintenanceFacade creditMaintenanceFacade) {
+                                        CreditMaintenanceFacade creditMaintenanceFacade,
+                                        DistMaintenanceFacade distMaintenanceFacade) {
         this.dataSource = dataSource;
         this.paymentCompensationFacade = paymentCompensationFacade;
         this.orderMaintenanceFacade = orderMaintenanceFacade;
         this.customerMaintenanceFacade = customerMaintenanceFacade;
         this.creditMaintenanceFacade = creditMaintenanceFacade;
+        this.distMaintenanceFacade = distMaintenanceFacade;
     }
 
     // ---------- 每 2 分钟：PAYING 支付单主动查单补偿 ----------
@@ -155,6 +160,17 @@ public class PlatformMaintenanceScheduler {
 
     public boolean runCreditRepayRemind() {
         return runWithLock(LOCK_CREDIT_REPAY_REMIND, () -> creditMaintenanceFacade.sendRepaymentReminders());
+    }
+
+    // ---------- 每日 00:15：佣金售后期满解锁 ----------
+
+    @Scheduled(cron = "0 15 0 * * *", zone = "Asia/Shanghai")
+    public void scheduledUnlockCommissions() {
+        runUnlockCommissions();
+    }
+
+    public boolean runUnlockCommissions() {
+        return runWithLock(LOCK_DIST_COMMISSION_UNLOCK, () -> distMaintenanceFacade.unlockAvailableCommissions());
     }
 
     /**

@@ -58,6 +58,33 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV7 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '7' AND success = 1", Integer.class);
         assertEquals(1, countV7, "flyway_schema_history 应存在成功的 V7 记录");
+        Integer countV8 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '8' AND success = 1", Integer.class);
+        assertEquals(1, countV8, "flyway_schema_history 应存在成功的 V8 记录");
+    }
+
+    @Test
+    void v8DistExtensionColumnsAndIndexesExist() {
+        Integer orderCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_order'
+                   AND column_name = 'after_sale_expire_at' AND is_nullable = 'YES'
+                """, Integer.class);
+        assertEquals(1, orderCol, "V8 biz_order.after_sale_expire_at 缺失");
+        Integer withdrawCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_commission_withdraw'
+                   AND column_name = 'payout_voucher_no'
+                """, Integer.class);
+        assertEquals(1, withdrawCol, "V8 biz_commission_withdraw.payout_voucher_no 缺失");
+        Integer indexes = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE()
+                   AND ((table_name = 'biz_order' AND index_name = 'idx_order_after_sale_expire')
+                     OR (table_name = 'biz_dist_commission_ledger'
+                         AND index_name = 'idx_commission_ledger_unlock'))
+                """, Integer.class);
+        assertEquals(2, indexes, "V8 索引缺失");
     }
 
     @Test
