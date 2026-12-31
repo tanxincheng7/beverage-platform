@@ -137,7 +137,7 @@ public class PaymentCompensationService implements PaymentCompensationFacade {
      * 兜底补偿：扫描 biz_type=ORDER、status=SUCCESS、线上渠道、不存在任何退款记录，且满足 SQL 严格限定三类安全异常
      * 的支付单：(a) 订单 CANCELLED；(b) 同订单更早成功支付单的重复扣款；(c) REFUNDING + SELF_INSTANT_REFUND
      * 超 2 分钟缓冲且仅一笔成功支付单（整单秒退漏建退款单）。幂等补建 PENDING 自动退款单并按 payment_id 核验上限。
-     * 另对“REFUNDING + SELF_INSTANT_REFUND 且 >=2 笔成功支付单且均无完整退款”的歧义单只打 ERROR 告警，绝不盲退。
+     * 另对“REFUNDING + SELF_INSTANT_REFUND 且 >=2 笔成功支付单且任一支付单缺少足额成功退款”的歧义单只打 ERROR 告警，绝不盲退。
      */
     @Override
     public int compensateLatePaidPaymentsWithoutRefund() {

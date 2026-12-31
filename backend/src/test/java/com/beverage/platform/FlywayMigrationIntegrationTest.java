@@ -52,6 +52,44 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV5 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '5' AND success = 1", Integer.class);
         assertEquals(1, countV5, "flyway_schema_history 应存在成功的 V5 记录");
+        Integer countV6 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '6' AND success = 1", Integer.class);
+        assertEquals(1, countV6, "flyway_schema_history 应存在成功的 V6 记录");
+    }
+
+    @Test
+    void v6CreditExtensionColumnsAndIndexesExist() {
+        Integer billOrderCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_credit_bill_order'
+                   AND column_name = 'is_paid_off' AND is_nullable = 'NO' AND column_default = '0'
+                   AND data_type = 'tinyint'
+                """, Integer.class);
+        assertEquals(1, billOrderCol, "V6 biz_credit_bill_order.is_paid_off 缺失或定义不符");
+
+        Integer repaymentCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_credit_repayment'
+                   AND column_name IN ('payment_id', 'reject_reason', 'verify_by', 'verify_time')
+                """, Integer.class);
+        assertEquals(4, repaymentCols, "V6 biz_credit_repayment 扩展列缺失");
+
+        Integer indexes = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE()
+                   AND ((table_name = 'biz_credit_bill_order' AND index_name = 'idx_bill_order_bill_paid')
+                     OR (table_name = 'biz_credit_repayment'
+                         AND index_name IN ('idx_repayment_payment', 'idx_repayment_store_status',
+                                            'uk_repayment_request_no')))
+                """, Integer.class);
+        assertEquals(4, indexes, "V6 索引缺失");
+
+        Integer requestNoUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_credit_repayment'
+                   AND index_name = 'uk_repayment_request_no' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, requestNoUnique, "biz_credit_repayment.request_no 唯一索引缺失");
     }
 
     @Test

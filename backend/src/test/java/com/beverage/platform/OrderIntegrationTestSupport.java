@@ -20,6 +20,7 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     @BeforeEach
     void cleanOrderFixtures() {
+        cleanCreditFixtures();
         jdbcTemplate.update("DELETE FROM biz_refund_record");
         jdbcTemplate.update("DELETE FROM biz_payment_record");
         jdbcTemplate.update("DELETE FROM biz_notify_log");
@@ -55,6 +56,7 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     @AfterEach
     void cleanOrderRowsAfterEach() {
+        cleanCreditFixtures();
         jdbcTemplate.update("DELETE FROM biz_refund_record");
         jdbcTemplate.update("DELETE FROM biz_payment_record");
         jdbcTemplate.update("DELETE FROM biz_notify_log");
@@ -72,6 +74,18 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     protected BigDecimal bd(String value) {
         return new BigDecimal(value);
+    }
+
+    /** 清理赊销/预存全部测试数据与测试钩子记录（集成测试串行共享单库） */
+    protected void cleanCreditFixtures() {
+        jdbcTemplate.update("DELETE FROM biz_credit_ledger");
+        jdbcTemplate.update("DELETE FROM biz_credit_bill_order");
+        jdbcTemplate.update("DELETE FROM biz_credit_bill");
+        jdbcTemplate.update("DELETE FROM biz_credit_repayment");
+        jdbcTemplate.update("DELETE FROM biz_credit_account");
+        jdbcTemplate.update("DELETE FROM biz_prepay_ledger");
+        jdbcTemplate.update("DELETE FROM biz_prepay_account");
+        com.beverage.platform.testsupport.TestCreditBillSettledHookRecorder.reset();
     }
 
     /** 创建并绑定为 OWNER 的门店（store_name 以 IT- 开头由父清理回收） */

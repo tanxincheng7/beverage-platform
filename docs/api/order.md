@@ -49,7 +49,7 @@
 | 接口 | 实现方 | 用途 |
 |---|---|---|
 | `StoreLastOrderUpdater.updateLastOrderAt(storeId, orderTime)` | `customer`（`StoreLastOrderUpdaterImpl`） | 支付成功/赊销确认后更新 `biz_store.last_order_at`（仅当大于原值），供 90 天公海判断 |
-| `CreditOrderSpi`（`freezeForConfirm` / `releaseFrozen` / `onOrderShipped`） | Sprint 2 `credit` 模块；**当前无默认放行实现** | 赊销确认时二次校验 `status=='NORMAL'` 且可用额度足额并原子冻结，返回 `CreditFreezeResult(creditAccountId, frozenAmount)`；取消时释放冻结；出库时按 `shipped_at` 切账。order 通过 `ObjectProvider` 获取：**无实现时赊销确认直接抛 `COMMON_400_003`（暂不支持该操作），严禁静默伪造通过** |
+| `CreditOrderSpi`（`freezeForConfirm` / `releaseFrozen` / `onOrderShipped`） | Sprint 2 `credit` 模块真实实现（`CreditOrderSpiImpl`，契约见 `docs/api/credit.md` §5） | 赊销确认时事务内锁账户并重新执行逾期判定（统一 DB SQL），二次校验 `status=='NORMAL'` 且可用额度足额并条件 CAS 冻结，返回 `CreditFreezeResult(creditAccountId, frozenAmount)`；取消时释放冻结（幂等）；出库时冻结转欠款并按 `shipped_at` 切账生成/归集月结账单与绑定订单。order 通过 `ObjectProvider` 获取：**无实现时 fail-closed 抛 `COMMON_400_003`，严禁静默伪造通过**（纯单元测试 `OrderSpiAbsenceUnitTest` 覆盖） |
 | `OrderPaymentCancellationHook.onOrderCancelled(orderId)` | Task 1.5 `payment` 模块 | 订单取消事务提交后调用，尽力对仍 `PAYING` 的线上支付单调用渠道 `closeOrder`；严禁在事务内调用，迟到支付由 payment 自动原路退款 |
 | `OrderRefundTriggerSpi.triggerRefund(OrderRefundRequest)` | Task 1.5 `payment` 模块 | 线上支付订单在 `PAID_WAIT_PICK` 自助秒退后，事务提交后触发原路退款；无实现时订单保持 `REFUNDING` 待退款。**禁止在事务内发起任何 HTTP 调用** |
 | `StoreOwnershipProvider.getSalesmanId(storeId)` | `customer`（`StoreOwnershipProviderImpl`） | 模式 A 代下单校验门店归属当前业务员 |
@@ -63,6 +63,7 @@
 - `void markOfflineVerified(Long orderId, Long operatorId)` — 仅 `WAIT_PAY` 且 `offline_verify_status=WAIT_VERIFY`；CAS → `PAID_WAIT_PICK`，写 `offline_verify_status=VERIFIED/offline_verify_time/offline_verify_by/pay_time/paid_amount`，更新 `last_order_at`。
 - `void markRefundCompleted(Long orderId, BigDecimal refundAmount)` — 仅 `REFUNDING`；CAS → `REFUNDED`，写 `refunded_amount`。
 - `void markOfflineRejected(Long orderId)` — Task 1.5 追加：仅 `WAIT_PAY` 且 `offline_verify_status=WAIT_VERIFY`；CAS 置 `offline_verify_status=REJECTED`（订单仍为 `WAIT_PAY`，可重新提交回单或改用线上支付，恢复可被超时关单/主动取消处理）。
+- `void bindCreditBill(Long orderId, Long billId, String billMonth)` — Sprint 2 Task 2.1 追加：赊销出库切账后绑定订单所属月结账单（仅 `bill_id IS NULL` 时 CAS 写入；同账单重复调用幂等，已绑定其他账单 → `409 ORDER_409_001`）。
 
 ## 3. 购物车（Redis Hash `cart:{storeId}`，TTL 30 天，归属取服务端当前门店，忽略任何请求中 storeId）
 

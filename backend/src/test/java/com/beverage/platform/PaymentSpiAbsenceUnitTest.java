@@ -44,7 +44,7 @@ class PaymentSpiAbsenceUnitTest {
         when(provider.getIfAvailable()).thenReturn(null);
         CreditRepaymentRouter router = new CreditRepaymentRouter(provider);
         CreditRepaymentNotify notify = new CreditRepaymentNotify(1L, "PAY1", "PAY1", "TXN1", "WECHAT_JSAPI",
-                new BigDecimal("10.00"));
+                new BigDecimal("10.00"), 9001L, 9301L);
         BizException ex = assertThrows(BizException.class, () -> router.route(notify));
         assertEquals("COMMON_400_003", ex.getErrorCode().code());
     }
@@ -57,7 +57,7 @@ class PaymentSpiAbsenceUnitTest {
         when(provider.getIfAvailable()).thenReturn(spi);
         CreditRepaymentRouter router = new CreditRepaymentRouter(provider);
         CreditRepaymentNotify notify = new CreditRepaymentNotify(1L, "PAY1", "PAY1", "TXN1", "WECHAT_JSAPI",
-                new BigDecimal("10.00"));
+                new BigDecimal("10.00"), 9001L, 9301L);
         router.route(notify);
         verify(spi).onRepaymentSuccess(notify);
     }

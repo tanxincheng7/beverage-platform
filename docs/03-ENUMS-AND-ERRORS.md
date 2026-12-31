@@ -127,6 +127,7 @@
 **CreditBillStatus**（`biz_credit_bill.status`）：`WAIT_REPAYMENT`（待还款）、`PART_PAID`（部分还款）、`SETTLED`（已结清）
 **CreditLedgerBizType**（`biz_credit_ledger.biz_type`）：`CREDIT_FREEZE`（赊销下单冻结）、`CREDIT_UNFREEZE`（取消/秒退释放冻结）、`CREDIT_SHIP_DEDUCT`（出库转入已出库欠款）、`CREDIT_REPAY`（还款核销）、`CREDIT_RETURN_OFFSET`（赊销退货冲抵）、`CREDIT_ADJUST`（人工调整）、`CREDIT_BILL_REPAY`（账单核销，负数冲减欠款）
 **RepaymentChannel**（`biz_credit_repayment.channel`）：`WECHAT_JSAPI`、`WECHAT_APP`、`ALIPAY_APP`、`OFFLINE_TRANSFER`（含财务手工核销）
+**CreditRepaymentStatus**（`biz_credit_repayment.status`，Sprint 2 Task 2.1 补充枚举）：`PENDING`（待支付/待财务核销）、`SUCCESS`（已核销）、`FAILED`（线下回单已驳回）、`CLOSED`（已关闭）
 **RepaymentStatus**：`PENDING`、`SUCCESS`、`FAILED`、`CLOSED`
 **PrepayLedgerBizType**（`biz_prepay_ledger.biz_type`）：`RECHARGE`（充值/售后退入）、`REFUND_OUT`（退款转出）、`OFFLINE_VERIFY_REFUND`（对公已核销单售后退预存）、`REPAY_DEDUCT`（抵扣还款）、`ADJUST`（人工调整）
 **BillCutoffBasis**（`sys_config.bill_cutoff_basis`）：`SHIPPED_AT`（默认，按出库日归月）、`RECEIVED_AT`
@@ -362,6 +363,10 @@
 | 赠品欠款 | `giftdebt:{returnId}:{giftLineId}` | 每次退货差额写入一行 |
 | `biz_credit_bill` 账单 | `bill:{accountId}:{billMonth}`（`UNIQUE(account_id, bill_month)`） | 月度账单生成 |
 | 还款单 | `repay:{requestNo}`（请求方幂等号） | 用户提交还款请求幂等 |
+| 赊销还款溢缴款转预存（Sprint 2 Task 2.1） | `prepay:in:REPAY_OVERPAY:{repaymentId}` | 还款核销后剩余金额转入 `biz_prepay_account`（`biz_prepay_ledger` `RECHARGE`） |
+| 赊销退货冲抵剩余转预存（Sprint 2 Task 2.1） | `prepay:in:CREDIT_RETURN_OVERPAY:{returnId}` | 账单已结清或超出欠款部分转预存款（`biz_prepay_ledger` `RECHARGE`） |
+| 赊销催收提醒（Sprint 2 Task 2.1） | `credit:remind:{billId}:{stage}:{YYYY-MM-DD}`（业务员追加 `:SALESMAN`） | `biz_notify_log.idempotent_key`；`stage ∈ T-3/T-0/OVERDUE`，日期取数据库 `CURDATE()` |
+| 赊销逾期锁定通知（Sprint 2 Task 2.1） | `credit:overdue:{accountId}:{YYYY-MM-DD}`（业务员追加 `:SALESMAN`） | `biz_notify_log.idempotent_key` |
 | 提现申请 | `withdraw:{userId}:{requestNo}` | 提现防重复提交 |
 | 定时任务锁 | `job:{jobName}:{bizDate}` | 定时任务当天幂等（如自动收货、逾期锁定） |
 | 拜访打卡 | `visit:{salesmanId}:{storeId}:{punchDate}`（同日同店一次，可配当天多次则加 `:{seq}`） | 打卡防重复 |
