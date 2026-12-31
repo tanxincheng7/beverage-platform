@@ -77,7 +77,9 @@ class OrderSpiAbsenceUnitTest {
         when(creditProvider.getIfAvailable()).thenReturn(null);
 
         OrderFulfillmentService service = new OrderFulfillmentService(orderMapper, orderQueryService,
-                warehouseFacade, stockFacade, storeContextProvider, lastOrderUpdater, creditProvider, jdbcTemplate);
+                warehouseFacade, stockFacade, storeContextProvider, lastOrderUpdater, creditProvider,
+                mock(ObjectProvider.class),
+                mock(com.beverage.platform.customer.facade.StoreSnapshotFacade.class), jdbcTemplate);
 
         BizException ex = assertThrows(BizException.class,
                 () -> service.confirmCredit(1L, "token-1", "127.0.0.1"));
@@ -107,7 +109,8 @@ class OrderSpiAbsenceUnitTest {
 
         OrderFulfillmentService service = new OrderFulfillmentService(orderMapper, orderQueryService,
                 mock(WarehouseFacade.class), stockFacade, mock(StoreContextProvider.class),
-                mock(StoreLastOrderUpdater.class), creditProvider, mock(JdbcTemplate.class));
+                mock(StoreLastOrderUpdater.class), creditProvider, mock(ObjectProvider.class),
+                mock(com.beverage.platform.customer.facade.StoreSnapshotFacade.class), mock(JdbcTemplate.class));
 
         BizException ex = assertThrows(BizException.class,
                 () -> service.ship(2L, new ShipRequest(null, null, null), 9680L));

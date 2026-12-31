@@ -22,5 +22,6 @@ public record StoreSnapshotInfo(
         BigDecimal lat,
         Long salesmanId,
         String customerLevel,
-        String authStatus) {
+        String authStatus,
+        Long ownerUserId) {
 }

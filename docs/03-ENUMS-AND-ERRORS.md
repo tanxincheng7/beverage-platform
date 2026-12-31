@@ -142,6 +142,7 @@
 **CommissionLedgerStatus**（`biz_dist_commission_ledger.status`）：`WAIT_REPAYMENT`（赊销待回款结清）、`WAIT_AFTER_SALE`（待过售后期；含账单已结清但尚未过售后期）、`AVAILABLE`（已解锁可提现，已计入佣金账户余额）、`LOCKED_CLAWBACK`（退货原子锁回待冲销）、`WITHDRAWN`（已打款覆盖的兼容终态：退货时保持 `WITHDRAWN` 不变并另插负数 `REVERSAL` 流水）、`INVALID`（未解锁作废）、`REVERSAL`（冲销流水终态）、`PAID`（`PAYOUT` 提现支出流水终态）
 **CommissionAccount**（`biz_commission_account`，每用户一行 `UNIQUE(user_id)`）：`available_balance` 可提现余额（**允许为负**，已打款/已解锁后退货的挂账追偿，从未来可提现佣金抵扣）、`frozen_withdraw_amount` 提现审核中冻结、`total_withdrawn` 累计已打款、`version` 乐观锁；余额变更一律事务内 `SELECT ... FOR UPDATE` 行锁校验与扣减。
 **WithdrawStatus**（`biz_commission_withdraw.status`）：`PENDING_REVIEW`（待财务审核）、`APPROVED`（已审待打款）、`PAID`（已打款）、`REJECTED`（驳回）、`CANCELLED`（撤回）
+> **V8 增量（Sprint 2 Task 2.3，纯追加，不改 V1~V7）**：`biz_order.after_sale_expire_at DATETIME NULL`（售后期满时间，出库时与 `auto_receive_at` 同值写入，供赊销账单结清即时解锁与定时解锁判定）、`biz_commission_withdraw.payout_voucher_no VARCHAR(64) NULL`（财务线下打款凭证号/流水号，与回单图 `receipt_url` 分离留痕）、索引 `idx_order_after_sale_expire(after_sale_expire_at)` 与 `idx_commission_ledger_unlock(status, after_sale_expire_at)`；详见 `docs/api/dist.md §0`。
 **VisitStatus**（`biz_visit_log.status`）：`NORMAL`（正常打卡在范围内）、`PENDING_REVIEW`（超距/降级待审）、`APPROVED`、`REJECTED`
 **CoordinateSource**：`GPS`（原生定位 gcj02）、`MANUAL`（小程序 `chooseLocation` 手动选点降级）
 **InvoiceTitleType**（`biz_invoice_title.title_type`）：`ENTERPRISE`（企业）、`PERSONAL`（个人）
