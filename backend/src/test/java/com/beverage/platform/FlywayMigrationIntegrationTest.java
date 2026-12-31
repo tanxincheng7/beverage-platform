@@ -33,7 +33,9 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
             // 分销、外勤、发票（8）
             "biz_dist_relation", "biz_dist_commission_rule", "biz_dist_commission_ledger",
             "biz_commission_account", "biz_commission_withdraw", "biz_visit_log",
-            "biz_invoice_title", "biz_invoice_request");
+            "biz_invoice_title", "biz_invoice_request",
+            // V9 Task 2.4 增量（2）
+            "biz_store_coordinate_submit", "biz_invoice_request_order");
 
     @Test
     void flywayHistoryContainsSuccessfulV1AndV2() {
@@ -61,6 +63,50 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV8 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '8' AND success = 1", Integer.class);
         assertEquals(1, countV8, "flyway_schema_history 应存在成功的 V8 记录");
+        Integer countV9 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '9' AND success = 1", Integer.class);
+        assertEquals(1, countV9, "flyway_schema_history 应存在成功的 V9 记录");
+    }
+
+    @Test
+    void v9SfaInvoiceTablesColumnsAndUniqueKeysExist() {
+        Integer coordCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_store_coordinate_submit'
+                   AND column_name IN ('store_id', 'salesman_id', 'lng', 'lat', 'status', 'idempotent_key')
+                """, Integer.class);
+        assertEquals(6, coordCols, "V9 biz_store_coordinate_submit 列缺失");
+        Integer coordUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_store_coordinate_submit'
+                   AND index_name = 'uk_store_coord_idempotent' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, coordUnique, "V9 biz_store_coordinate_submit 幂等唯一键缺失");
+        Integer linkCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request_order'
+                   AND column_name IN ('request_id', 'order_id', 'store_id', 'invoiced_amount')
+                """, Integer.class);
+        assertEquals(4, linkCols, "V9 biz_invoice_request_order 列缺失");
+        Integer orderUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request_order'
+                   AND index_name = 'uk_invoice_request_order' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, orderUnique, "V9 biz_invoice_request_order.order_id 唯一约束缺失");
+        Integer rejectCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND column_name = 'reject_reason'
+                """, Integer.class);
+        assertEquals(1, rejectCol, "V9 biz_invoice_request.reject_reason 缺失");
+        String amountType = jdbcTemplate.queryForObject("""
+                SELECT CONCAT(data_type, '(', numeric_precision, ',', numeric_scale, ')')
+                  FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request_order'
+                   AND column_name = 'invoiced_amount'
+                """, String.class);
+        assertEquals("decimal(12,2)", amountType);
     }
 
     @Test
@@ -250,7 +296,7 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
 
     @Test
     void allBusinessTablesCreated() {
-        assertEquals(49, EXPECTED_BUSINESS_TABLES.size(), "契约表数量应为 49");
+        assertEquals(51, EXPECTED_BUSINESS_TABLES.size(), "契约表数量应为 51");
 
         List<String> actual = jdbcTemplate.queryForList(
                 "SELECT table_name FROM information_schema.tables "
@@ -260,8 +306,8 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         for (String table : EXPECTED_BUSINESS_TABLES) {
             assertTrue(actual.contains(table), "缺少表: " + table);
         }
-        // 49 张业务表 + 1 张 flyway_schema_history = 50
-        assertEquals(50, actual.size(), "实际表清单: " + actual);
+        // 51 张业务表 + 1 张 flyway_schema_history = 52
+        assertEquals(52, actual.size(), "实际表清单: " + actual);
     }
 
     @Test
@@ -369,7 +415,7 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
                    AND non_unique = 0
                    AND index_name <> 'PRIMARY'
                 """, Integer.class);
-        assertEquals(12, tablesWithUniqueIdempotentKey, "12 张含 idempotent_key 的表均须有唯一索引");
+        assertEquals(13, tablesWithUniqueIdempotentKey, "13 张含 idempotent_key 的表均须有唯一索引");
     }
 
     @Test

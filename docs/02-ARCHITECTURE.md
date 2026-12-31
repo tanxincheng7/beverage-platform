@@ -45,6 +45,7 @@ beverage-platform/                       (Monorepo)
 │       ├── dist/                        (组织关系树、佣金规则/流水、提现打款)
 │       ├── sfa/                         (拜访打卡、水印、代下单)
 │       ├── invoice/                     (发票抬头、开票申请)
+│       ├── export/                      (5 张标准 Excel 导出：订单/出库/对账/账龄/佣金打款，只读 JdbcTemplate 报表查询)
 │       └── job/                         (自动收货、自动逾期锁、账单生成、公海回收、锁库释放)
 └── admin-web/  app-uniapp/              (Sprint 后续初始化)
 ```
@@ -70,6 +71,7 @@ flowchart LR
     sfa --> customer
     sfa --> product
     invoice --> order
+    export --> common
     job --> order
     job --> credit
     job --> dist

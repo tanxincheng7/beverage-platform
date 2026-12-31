@@ -148,6 +148,7 @@
 **InvoiceTitleType**（`biz_invoice_title.title_type`）：`ENTERPRISE`（企业）、`PERSONAL`（个人）
 **InvoiceRequestStatus**（`biz_invoice_request.status`）：`SUBMITTED`（已提交）、`PROCESSING`（财务处理中）、`ISSUED`（已开票）、`REJECTED`（驳回）
 **InvoiceType**：`NORMAL`（电子普通发票）、`SPECIAL`（增值税专用发票）
+> **V9 增量（Sprint 2 Task 2.4，纯追加，不改 V1~V8）**：新增 `biz_store_coordinate_submit`（门店首次坐标提报审核，状态 `PENDING`/`APPROVED`/`REJECTED`）、`biz_invoice_request_order`（开票申请-订单关联，`order_id` 唯一防重复开票，`invoiced_amount DECIMAL(12,2)`）、`biz_invoice_request.reject_reason VARCHAR(255)`；`biz_visit_log` 复用 V1 既有列不新增列。详见 `docs/api/sfa.md §0` 与 `docs/api/invoice-and-export.md §0`。
 
 ### 2.7 系统配置键（`sys_config.config_key`，V1 种子值）
 
@@ -370,6 +371,8 @@
 | 赊销催收提醒（Sprint 2 Task 2.1） | `credit:remind:{billId}:{stage}:{YYYY-MM-DD}`（业务员追加 `:SALESMAN`） | `biz_notify_log.idempotent_key`；`stage ∈ T-3/T-0/OVERDUE`，日期取数据库 `CURDATE()` |
 | 赊销逾期锁定通知（Sprint 2 Task 2.1） | `credit:overdue:{accountId}:{YYYY-MM-DD}`（业务员追加 `:SALESMAN`） | `biz_notify_log.idempotent_key` |
 | 提现申请 | `withdraw:{userId}:{requestNo}` | 提现防重复提交 |
+| 门店首次坐标提报（V9） | `store-coord:{storeId}:{salesmanId}:{lng}:{lat}` | 门店坐标首次提报幂等 |
+| 开票申请 | `invoice:{orderIdsHash}`（V9 起与 `biz_invoice_request_order(order_id UNIQUE)` 配合；驳回时 key 追加 `:R{requestId}` 释放） | 订单集合幂等/防重复开票 |
 | 定时任务锁 | `job:{jobName}:{bizDate}` | 定时任务当天幂等（如自动收货、逾期锁定） |
 | 拜访打卡 | `visit:{salesmanId}:{storeId}:{punchDate}`（同日同店一次，可配当天多次则加 `:{seq}`） | 打卡防重复 |
 | `biz_stock_log` 库存流水 | `stock:{logType}:{bizNo}:{warehouseId}:{skuId}`；改派换仓专用 `stock:REASSIGN_RELEASE:{bizNo}:{fromWh}:{toWh}:{skuId}` / `stock:REASSIGN_LOCK:{bizNo}:{fromWh}:{toWh}:{skuId}` | 锁库/释放/出库/入库/报损隔离/调拨/盘点调整/改派；**logType 段为大写枚举名（如 `ORDER_LOCK`）**，`bizNo` 在改派场景须为单次改派动作唯一单号（如 `orderNo:reassignSeq`） |
