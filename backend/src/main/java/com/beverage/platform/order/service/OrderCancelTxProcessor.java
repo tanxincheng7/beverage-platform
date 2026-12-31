@@ -1,5 +1,6 @@
 package com.beverage.platform.order.service;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -80,16 +81,20 @@ public class OrderCancelTxProcessor {
                 return new OrderCancelOutcome(false, null);
             }
             case PAID_WAIT_PICK -> {
-                Long inFlightReturns = returnOrderMapper.selectCount(new LambdaQueryWrapper<ReturnOrder>()
-                        .eq(ReturnOrder::getOrderId, orderId)
-                        .in(ReturnOrder::getStatus, ReturnStatus.PENDING.name(),
-                                ReturnStatus.APPROVED.name(), ReturnStatus.GOODS_RECEIVED.name()));
-                if (inFlightReturns != null && inFlightReturns > 0) {
-                    throw new BizException(OrderErrorCode.STATUS_INVALID, "存在进行中的售后申请，暂不可自助取消");
-                }
                 if (PaymentChannel.OFFLINE_TRANSFER.name().equals(order.getPayChannel())
                         && OfflineVerifyStatus.VERIFIED.name().equals(order.getOfflineVerifyStatus())) {
                     throw new BizException(OrderErrorCode.OFFLINE_VERIFIED_FORBIDDEN_CANCEL);
+                }
+                Long blockingReturns = returnOrderMapper.selectCount(new LambdaQueryWrapper<ReturnOrder>()
+                        .eq(ReturnOrder::getOrderId, orderId)
+                        .in(ReturnOrder::getStatus, ReturnStatus.PENDING.name(),
+                                ReturnStatus.APPROVED.name(), ReturnStatus.GOODS_RECEIVED.name(),
+                                ReturnStatus.COMPLETED.name()));
+                BigDecimal refunded = order.getRefundedAmount();
+                boolean hasRefunded = refunded != null && refunded.compareTo(BigDecimal.ZERO) > 0;
+                if (hasRefunded || (blockingReturns != null && blockingReturns > 0)) {
+                    throw new BizException(OrderErrorCode.STATUS_INVALID,
+                            "订单存在售后记录或已发生售后退款，暂不可自助取消，请走后台售后处理");
                 }
                 if (SettlementType.CREDIT.name().equals(order.getSettlementType())) {
                     CreditOrderSpi creditSpi = creditSpiProvider.getIfAvailable();

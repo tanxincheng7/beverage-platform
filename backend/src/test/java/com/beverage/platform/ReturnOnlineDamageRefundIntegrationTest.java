@@ -176,6 +176,36 @@ class ReturnOnlineDamageRefundIntegrationTest extends ReturnIntegrationTestSuppo
     }
 
     @Test
+    void completedPartialRefundBlocksSelfCancelToAvoidDoubleRefundDeadlock() throws Exception {
+        seedCreditBase();
+        createAdminUser();
+        String ownerToken = loginAndGetToken("13900009681");
+        String adminToken = adminToken();
+        long orderId = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
+        long itemId = orderItemId(orderId, "NORMAL");
+        HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "DAMAGE_REFUND", null,
+                evidenceJson("https://example.com/damage-block.jpg"), returnItemsJson(itemId, 1));
+        assertEquals(200, submitted.statusCode(), submitted.body());
+        long returnId = parse(submitted.body()).path("data").path("id").asLong();
+        stubWechatRefundSuccess("RF-BLOCK-001", 2000, 1000);
+        HttpResponse<String> approved = approveReturn(adminToken, returnId);
+        assertEquals(200, approved.statusCode(), approved.body());
+        assertEquals("COMPLETED", parse(approved.body()).path("data").path("status").asText());
+        assertEquals(0, bd("10.00").compareTo(dec("SELECT refunded_amount FROM biz_order WHERE id = ?", orderId)));
+
+        // 已发生部分售后退款：禁止自助秒退（否则会按 paid_amount 全额重复退款并卡死在 REFUNDING）
+        HttpResponse<String> cancel = postEmpty("/api/v1/store/orders/" + orderId + "/cancel", ownerToken);
+        assertEquals(409, cancel.statusCode(), cancel.body());
+        assertEquals("ORDER_409_001", parse(cancel.body()).path("code").asText());
+        Map<String, Object> orderRow = jdbcTemplate.queryForMap(
+                "SELECT status, cancel_type, refunded_amount FROM biz_order WHERE id = ?", orderId);
+        assertEquals("PAID_WAIT_PICK", orderRow.get("status"));
+        assertNull(orderRow.get("cancel_type"));
+        assertEquals(0, bd("10.00").compareTo((BigDecimal) orderRow.get("refunded_amount")));
+        assertEquals(1, count("SELECT COUNT(*) FROM biz_refund_record WHERE order_id = ?", orderId));
+    }
+
+    @Test
     void onlineTriggerFailureKeepsReadyStateAndApproveRetryReTriggersIdempotently() throws Exception {
         seedCreditBase();
         createAdminUser();

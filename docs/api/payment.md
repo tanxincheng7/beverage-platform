@@ -170,7 +170,7 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
 - 退款完结回写：`OrderPaymentFacade.markRefundCompleted` 仅在订单状态为 `REFUNDING` 且 `biz_refund_record.return_id IS NULL`（整单自助秒退）时调用；售后退货/破损理赔退款（`return_id != null`）绝不回写订单为 `REFUNDED`，改为在同事务内调用 `common.spi.ReturnRefundCompletedHook.onReturnRefundCompleted(ReturnRefundCompletedEvent)` 由 `order` 完成退货单 `COMPLETED`；渠道同步返回 `SUCCESS` 的部分退款仅更新退款单与支付单 `refunded_amount`，不回写非 `REFUNDING` 订单。
 - 事务 1 落/复用 `biz_refund_record(PENDING)` → **事务外**调用 `PayGateway.refund` → 事务 2 更新 `PROCESSING/SUCCESS/FAILED`。
 - 独立通用入口 `RefundService.createRefundAndTrigger(RefundCreateCommand)`：
-  `RefundCreateCommand(paymentId, orderId, payChannel, idempotentKey, outRefundNo, amount, bizType, refundType, reason)`；`paymentId` **必填**，`RefundTxService.prepareRefund` 以 `SELECT ... FOR UPDATE` 锁定该指定支付单，严格校验 `payment.order_id == orderId`、线上渠道一致、支付单状态 `SUCCESS/REFUNDED` 且非 `OFFLINE_TRANSFER` 后，再按该 `payment_id` 核验累计可退 `refunded_amount + amount <= amount`（`409 PAY_409_004`）；不再按订单盲选支付单。
+  `RefundCreateCommand(paymentId, orderId, payChannel, idempotentKey, outRefundNo, amount, bizType, refundType, reason, returnId)`（`returnId` 可选：非空表示售后退货/破损退款，落 `biz_refund_record.return_id` 且退款成功触发 `ReturnRefundCompletedHook`）；`paymentId` **必填**，`RefundTxService.prepareRefund` 以 `SELECT ... FOR UPDATE` 锁定该指定支付单，严格校验 `payment.order_id == orderId`、线上渠道一致、支付单状态 `SUCCESS/REFUNDED` 且非 `OFFLINE_TRANSFER` 后，再按该 `payment_id` 核验累计可退 `refunded_amount + amount <= amount`（`409 PAY_409_004`）；不再按订单盲选支付单。
 
 ### 6.2 `PaymentCompensationService`
 - `int compensatePendingPayments(LocalDateTime now)`：扫描 `status='PAYING' AND update_time <= now - 3min` 的支付单，事务外调用 `queryOrder(outTradeNo)`：

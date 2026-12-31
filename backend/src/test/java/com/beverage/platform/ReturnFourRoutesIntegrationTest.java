@@ -109,6 +109,28 @@ class ReturnFourRoutesIntegrationTest extends ReturnIntegrationTestSupport {
     }
 
     @Test
+    void creditUnshippedOrdersCannotSubmitAfterSale() throws Exception {
+        seedCreditBase();
+        createAdminUser();
+        String ownerToken = loginAndGetToken("13900009681");
+        String[] statuses = {"PAID_WAIT_PICK", "PICKING"};
+        long orderId = 76020L;
+        long itemId = 82120L;
+        for (String status : statuses) {
+            seedReturnOrder(orderId, "ORD-CR-U-" + orderId, status, "CREDIT", "CREDIT", "NOT_REQUIRED",
+                    "100.00", "0.00", "100.00", "100.00");
+            seedReturnOrderItem(itemId, orderId, "NORMAL", SKU, "未出库赊销饮料", 10, "10.00", "100.00", null, null);
+            HttpResponse<String> rejected = submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]",
+                    returnItemsJson(itemId, 1));
+            assertEquals(409, rejected.statusCode(), rejected.body());
+            assertEquals("RETURN_409_001", parse(rejected.body()).path("code").asText());
+            orderId++;
+            itemId++;
+        }
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_order"));
+    }
+
+    @Test
     void offlineVerifiedOrderAfterSalePrepayIdempotentAndSelfCancelStillBlocked() throws Exception {
         seedCreditBase();
         createAdminUser();

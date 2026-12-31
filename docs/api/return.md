@@ -48,7 +48,8 @@ stateDiagram-v2
 
 - 允许提交售后的订单状态：`PAID_WAIT_PICK`、`PICKING`、`SHIPPED`、`RECEIVED`、`COMPLETED`；其余状态 `409 RETURN_409_001`。
 - 审核通过 / 仓库收货 / 财务结算 / 线上退款回调完成等后续状态流转入口，均在锁定订单行后重新校验订单状态仍处于上述允许集合（且排除 `CANCELLED/REFUNDING/REFUNDED`），否则 `409 RETURN_409_001`，防止订单在退货 `PENDING` 期间被取消后凭空退款/入预存。
-- 反向保护：订单存在 `PENDING/APPROVED/GOODS_RECEIVED` 在途退货时，`PAID_WAIT_PICK` 订单禁止门店自助取消/秒退（`OrderCancelTxProcessor` 锁订单行后校验 → `409 ORDER_409_001`）；撤回或完成后退货释放占用后方可自助取消。
+- 反向保护：订单存在 `PENDING/APPROVED/GOODS_RECEIVED` 在途退货，或存在 `COMPLETED` 售后单/已发生售后退款（`refunded_amount > 0`）时，`PAID_WAIT_PICK` 订单禁止门店自助取消/秒退（`OrderCancelTxProcessor` 锁订单行后校验 → `409 ORDER_409_001`，引导走后台售后处理）；仅在售后退货处于 `PENDING` 且被门店撤回（`CANCELLED`）/被驳回（`REJECTED`）、占用释放且无其他售后记录时，方可恢复自助取消。
+- 赊销订单售后范围：仅 `SHIPPED/RECEIVED/COMPLETED`（已完成出库并生成月结账单 `biz_credit_bill_order`）允许提交售后与赊销账单冲抵；`PAID_WAIT_PICK/PICKING` 未出库赊销单不允许提交售后（`409 RETURN_409_001`），应通过老板取消释放冻结额度，避免未出库先入预存又重复扣减冻结额度的双重记账。
   - 对公已核销 `PAID_WAIT_PICK` 单（`OFFLINE_TRANSFER + VERIFIED`）禁止自助秒退（Sprint 1 铁律），只能走本售后流程，由财务选择 `PREPAY` 或 `MANUAL_REFUND` 完结。
 - 订单主状态保护：
   - 售后期间**不修改订单主状态为 `REFUNDING`**（避免触发 Sprint 1 条件 (c) 误退全额），也**绝不写入 `cancel_type='SELF_INSTANT_REFUND'`**。

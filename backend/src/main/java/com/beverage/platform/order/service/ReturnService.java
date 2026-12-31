@@ -126,8 +126,7 @@ public class ReturnService {
                     "refund:" + t.returnId() + ":ORIGINAL"));
         } catch (RuntimeException e) {
             // 触发失败：退货单保持就绪待退款（payment PENDING 退款单由补偿任务重试），绝不回滚业务已确认结果
-            log.error("after-sale refund trigger failed returnId={} type={}", t.returnId(),
-                    e.getClass().getSimpleName());
+            log.error("after-sale refund trigger failed returnId={} error={}", t.returnId(), e.getMessage(), e);
         }
     }
 }

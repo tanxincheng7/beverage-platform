@@ -140,6 +140,11 @@ public class ReturnTxService {
         if (!ALLOWED_ORDER_STATUS.contains(order.getStatus())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID, "当前订单状态不允许提交售后");
         }
+        if (SettlementType.CREDIT.name().equals(order.getSettlementType())
+                && !creditBilledStatus(order.getStatus())) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID,
+                    "赊销订单未出库（未生成月结账单），请通过取消订单释放冻结额度");
+        }
         LinkedHashMap<Long, Integer> requested = validateRequestItems(request.items());
         List<OrderItem> orderItems = orderQueryService.loadItems(order.getId());
         ReturnCalculator.Calculation calc = returnCalculator.calculate(order, orderItems, requested,
@@ -473,6 +478,10 @@ public class ReturnTxService {
         boolean credit = SettlementType.CREDIT.name().equals(order.getSettlementType())
                 || SettlementType.CREDIT.name().equals(order.getPayChannel());
         if (credit) {
+            if (!creditBilledStatus(order.getStatus())) {
+                throw new BizException(ReturnErrorCode.STATUS_INVALID,
+                        "赊销订单未出库（未生成月结账单），无法冲抵账单");
+            }
             CreditReturnOffsetSpi spi = creditReturnOffsetSpiProvider.getIfAvailable();
             if (spi == null) {
                 throw new BizException(CommonErrorCode.UNSUPPORTED_OPERATION, "赊销退货冲抵通道未实现");
@@ -581,6 +590,11 @@ public class ReturnTxService {
             }
         }
         return hasMain;
+    }
+
+    private static boolean creditBilledStatus(String status) {
+        return OrderStatus.SHIPPED.name().equals(status) || OrderStatus.RECEIVED.name().equals(status)
+                || OrderStatus.COMPLETED.name().equals(status);
     }
 
     private void ensureOrderReturnable(Order order) {
