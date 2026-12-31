@@ -55,6 +55,37 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV6 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '6' AND success = 1", Integer.class);
         assertEquals(1, countV6, "flyway_schema_history 应存在成功的 V6 记录");
+        Integer countV7 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '7' AND success = 1", Integer.class);
+        assertEquals(1, countV7, "flyway_schema_history 应存在成功的 V7 记录");
+    }
+
+    @Test
+    void v7ReturnExtensionColumnsAndIndexesExist() {
+        Integer returnCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_order'
+                   AND column_name IN ('gift_refund_mode', 'manual_refund_voucher_no')
+                """, Integer.class);
+        assertEquals(2, returnCols, "V7 biz_return_order 扩展列缺失");
+        Integer itemCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_item'
+                   AND column_name = 'refund_deduct_type'
+                """, Integer.class);
+        assertEquals(1, itemCol, "V7 biz_return_item.refund_deduct_type 缺失");
+        Integer debtCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_gift_debt'
+                   AND column_name = 'operator_id'
+                """, Integer.class);
+        assertEquals(1, debtCol, "V7 biz_return_gift_debt.operator_id 缺失");
+        Integer indexCount = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_order'
+                   AND index_name = 'idx_return_order_order_status'
+                """, Integer.class);
+        assertEquals(1, indexCount, "V7 idx_return_order_order_status 缺失");
     }
 
     @Test

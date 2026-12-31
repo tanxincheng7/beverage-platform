@@ -1,5 +1,8 @@
 package com.beverage.platform.order.mapper;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -30,4 +33,25 @@ public interface OrderMapper extends BaseMapper<Order> {
     /** 支付发起/入账/取消互斥：锁定订单行读取最新快照（必须在事务内调用） */
     @Select("SELECT * FROM biz_order WHERE id = #{id} AND deleted = 0 FOR UPDATE")
     Order selectByIdForUpdate(@Param("id") Long id);
+
+    /** 退款累计原子上限：refunded_amount + amount <= paid_amount 才允许累加（售后四路退款共用） */
+    @Update("""
+            UPDATE biz_order
+               SET refunded_amount = refunded_amount + #{amount},
+                   version = version + 1, update_time = NOW()
+             WHERE id = #{id} AND deleted = 0 AND refunded_amount + #{amount} <= paid_amount
+            """)
+    int casAddRefundedAmount(@Param("id") Long id, @Param("amount") BigDecimal amount);
+
+    /** 整单全退完成后推进订单为 REFUNDED（写 AFTER_SALE_REFUND；绝不覆盖为 CANCELLED） */
+    @Update("""
+            UPDATE biz_order
+               SET status = 'REFUNDED', cancel_type = 'AFTER_SALE_REFUND',
+                   cancel_time = COALESCE(cancel_time, #{now}),
+                   completed_time = COALESCE(completed_time, #{now}),
+                   version = version + 1, update_time = NOW()
+             WHERE id = #{id} AND deleted = 0
+               AND status IN ('PAID_WAIT_PICK', 'PICKING', 'SHIPPED', 'RECEIVED', 'COMPLETED')
+            """)
+    int casMarkAfterSaleRefunded(@Param("id") Long id, @Param("now") LocalDateTime now);
 }

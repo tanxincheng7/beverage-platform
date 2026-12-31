@@ -116,7 +116,8 @@
 
 **ReturnType**（`biz_return_order.return_type`）：`RETURN_GOODS`（整箱退货，需退回入库）、`DAMAGE_REFUND`（破损仅退款，需拍照，无需退货）
 **ReturnStatus**（`biz_return_order.status`）：`PENDING`（待审核）、`APPROVED`（已通过待退货）、`REJECTED`（已驳回）、`GOODS_RECEIVED`（仓库已收货）、`COMPLETED`（退款完成）、`CANCELLED`（用户撤回）
-**GiftRefundMode**（`biz_return_item`/`biz_return_order.gift_refund_mode`）：`RETURN_GIFT`（退回赠品）、`DEDUCT_REFUND`（保留赠品按 `gift_ref_price` 扣减）
+**GiftRefundMode**（`biz_return_item`/`biz_return_order.gift_refund_mode`，V7 显式列）：`RETURN_GIFT`（退回赠品）、`DEDUCT_REFUND`（保留赠品按 `gift_ref_price` 扣减）
+**ReturnItemRefundDeductType**（`biz_return_item.refund_deduct_type`，V7 新增）：`GIFT_RETURNED`（退回赠品不扣钱）；普通主品行可空。V7 另新增 `biz_return_order.manual_refund_voucher_no`（线下人工退款回单号）与 `biz_return_gift_debt.operator_id`（欠款标记操作人）。
 **ReturnGiftDebtStatus**（`biz_return_gift_debt.status`）：`UNPAID`（未结）、`OFFSET`（已冲抵）、`PAID`（已还清）
 
 ### 2.5 赊销 / 预存款

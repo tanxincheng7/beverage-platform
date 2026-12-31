@@ -71,6 +71,7 @@ public class RefundTxService {
         record.setOrderId(lockedPayment.getOrderId());
         record.setOrderNo(lockedPayment.getOrderNo());
         record.setStoreId(lockedPayment.getStoreId());
+        record.setReturnId(command.returnId());
         record.setBizType(command.bizType());
         record.setRefundType(command.refundType());
         record.setChannel(lockedPayment.getChannel());
