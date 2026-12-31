@@ -29,6 +29,7 @@ import com.beverage.platform.common.enums.ReturnGiftDebtStatus;
 import com.beverage.platform.common.enums.ReturnStatus;
 import com.beverage.platform.common.enums.ReturnType;
 import com.beverage.platform.common.enums.SettlementType;
+import com.beverage.platform.common.enums.StockDisposeType;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.CreditPrepayDepositCommand;
@@ -235,6 +236,12 @@ public class ReturnTxService {
         if (ro == null) {
             throw new BizException(ReturnErrorCode.NOT_FOUND);
         }
+        ensureOrderReturnable(order);
+        if (ReturnStatus.APPROVED.name().equals(ro.getStatus())
+                && ReturnType.DAMAGE_REFUND.name().equals(ro.getReturnType())
+                && RefundType.ORIGINAL.name().equals(ro.getRefundType())) {
+            return new ReturnTxOutcome(ro.getId(), buildOnlineRetrigger(ro, order), false);
+        }
         if (!ReturnStatus.PENDING.name().equals(ro.getStatus())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID);
         }
@@ -296,9 +303,14 @@ public class ReturnTxService {
         if (!ReturnType.RETURN_GOODS.name().equals(ro.getReturnType())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID, "仅整箱退货需要仓库确认收货");
         }
-        if (ReturnStatus.GOODS_RECEIVED.name().equals(ro.getStatus())
-                || ReturnStatus.COMPLETED.name().equals(ro.getStatus())) {
-            return new ReturnTxOutcome(ro.getId(), null, ReturnStatus.COMPLETED.name().equals(ro.getStatus()));
+        if (ReturnStatus.COMPLETED.name().equals(ro.getStatus())) {
+            return new ReturnTxOutcome(ro.getId(), null, true);
+        }
+        ensureOrderReturnable(order);
+        if (ReturnStatus.GOODS_RECEIVED.name().equals(ro.getStatus())) {
+            OnlineRefundTrigger retrigger = RefundType.ORIGINAL.name().equals(ro.getRefundType())
+                    ? buildOnlineRetrigger(ro, order) : null;
+            return new ReturnTxOutcome(ro.getId(), retrigger, false);
         }
         if (!ReturnStatus.APPROVED.name().equals(ro.getStatus())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID);
@@ -317,7 +329,8 @@ public class ReturnTxService {
                 throw new BizException(CommonErrorCode.BAD_REQUEST, "处置明细包含无效退货明细");
             }
             String dispose = di.disposeType() == null ? "" : di.disposeType().trim();
-            if (!"GOOD_STOCK".equals(dispose) && !"SCRAP_STOCK".equals(dispose)) {
+            if (!StockDisposeType.GOOD_STOCK.name().equals(dispose)
+                    && !StockDisposeType.SCRAP_STOCK.name().equals(dispose)) {
                 throw new BizException(CommonErrorCode.BAD_REQUEST, "disposeType 仅支持 GOOD_STOCK/SCRAP_STOCK");
             }
             if (disposeMap.put(di.returnItemId(), dispose) != null) {
@@ -337,7 +350,7 @@ public class ReturnTxService {
                 throw new BizException(ReturnErrorCode.STATUS_INVALID);
             }
             String bizNo = ro.getReturnNo() + ":" + item.getId();
-            if ("GOOD_STOCK".equals(dispose)) {
+            if (StockDisposeType.GOOD_STOCK.name().equals(dispose)) {
                 warehouseStockFacade.returnGoodIn(order.getWarehouseId(), item.getSkuId(), item.getQty(),
                         bizNo, operatorId, "售后退货良品入库-" + ro.getReturnNo());
             } else {
@@ -370,6 +383,7 @@ public class ReturnTxService {
         if (ReturnStatus.COMPLETED.name().equals(ro.getStatus())) {
             return ro;
         }
+        ensureOrderReturnable(order);
         if (!PaymentChannel.OFFLINE_TRANSFER.name().equals(order.getPayChannel())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID, "仅线下对公转账订单支持财务线下结算");
         }
@@ -431,6 +445,7 @@ public class ReturnTxService {
         if (ReturnStatus.COMPLETED.name().equals(ro.getStatus())) {
             return ro;
         }
+        ensureOrderReturnable(order);
         if (event.orderId() != null && !event.orderId().equals(ro.getOrderId())) {
             throw new BizException(CommonErrorCode.CONFLICT, "售后退款回调订单与退货单不一致");
         }
@@ -456,7 +471,7 @@ public class ReturnTxService {
             return new ReturnTxOutcome(ro.getId(), null, true);
         }
         boolean credit = SettlementType.CREDIT.name().equals(order.getSettlementType())
-                || "CREDIT".equals(order.getPayChannel());
+                || SettlementType.CREDIT.name().equals(order.getPayChannel());
         if (credit) {
             CreditReturnOffsetSpi spi = creditReturnOffsetSpiProvider.getIfAvailable();
             if (spi == null) {
@@ -566,6 +581,28 @@ public class ReturnTxService {
             }
         }
         return hasMain;
+    }
+
+    private void ensureOrderReturnable(Order order) {
+        if (!ALLOWED_ORDER_STATUS.contains(order.getStatus())) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID, "订单当前状态不允许售后操作");
+        }
+    }
+
+    private OnlineRefundTrigger buildOnlineRetrigger(ReturnOrder ro, Order order) {
+        BigDecimal actualRefund = OrderItemSupport.scale(ro.getActualRefundAmount() == null
+                ? OrderItemSupport.zero() : ro.getActualRefundAmount());
+        if (actualRefund.compareTo(BigDecimal.ZERO) <= 0) {
+            return null;
+        }
+        boolean online = PaymentChannel.WECHAT_JSAPI.name().equals(order.getPayChannel())
+                || PaymentChannel.WECHAT_APP.name().equals(order.getPayChannel())
+                || PaymentChannel.ALIPAY_APP.name().equals(order.getPayChannel());
+        if (!online) {
+            return null;
+        }
+        return new OnlineRefundTrigger(order.getId(), order.getOrderNo(), order.getPayChannel(), ro.getId(),
+                ro.getReturnNo(), ro.getReturnType(), actualRefund, "AFTER_SALE_REFUND:" + ro.getReturnNo());
     }
 
     private String expectedReadyStatus(ReturnOrder ro) {

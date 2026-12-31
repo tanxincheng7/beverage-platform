@@ -47,6 +47,8 @@ stateDiagram-v2
 ```
 
 - 允许提交售后的订单状态：`PAID_WAIT_PICK`、`PICKING`、`SHIPPED`、`RECEIVED`、`COMPLETED`；其余状态 `409 RETURN_409_001`。
+- 审核通过 / 仓库收货 / 财务结算 / 线上退款回调完成等后续状态流转入口，均在锁定订单行后重新校验订单状态仍处于上述允许集合（且排除 `CANCELLED/REFUNDING/REFUNDED`），否则 `409 RETURN_409_001`，防止订单在退货 `PENDING` 期间被取消后凭空退款/入预存。
+- 反向保护：订单存在 `PENDING/APPROVED/GOODS_RECEIVED` 在途退货时，`PAID_WAIT_PICK` 订单禁止门店自助取消/秒退（`OrderCancelTxProcessor` 锁订单行后校验 → `409 ORDER_409_001`）；撤回或完成后退货释放占用后方可自助取消。
   - 对公已核销 `PAID_WAIT_PICK` 单（`OFFLINE_TRANSFER + VERIFIED`）禁止自助秒退（Sprint 1 铁律），只能走本售后流程，由财务选择 `PREPAY` 或 `MANUAL_REFUND` 完结。
 - 订单主状态保护：
   - 售后期间**不修改订单主状态为 `REFUNDING`**（避免触发 Sprint 1 条件 (c) 误退全额），也**绝不写入 `cancel_type='SELF_INSTANT_REFUND'`**。
@@ -176,7 +178,8 @@ FreightRefund = (wholeOrder AND 该订单历史退货从未退过运费(freight_
 | 线上原路 | `WECHAT_JSAPI` / `WECHAT_APP` / `ALIPAY_APP` | 就绪事务内：**先原子预占退款上限** `UPDATE biz_order SET refunded_amount = refunded_amount + ? WHERE id=? AND refunded_amount + ? <= paid_amount`（失败 `409 RETURN_409_002`），置 `refund_type='ORIGINAL'`，保持就绪状态；**事务提交后**由非事务编排层解析支付单并调用 `OrderRefundTriggerSpi.triggerRefund`（传入明确 `paymentId`、`returnId`、`bizType=RETURN_GOODS/DAMAGE_REFUND`、`idempotencyKey='refund:{returnId}:ORIGINAL'`、`refundBizNo=returnNo + ":R"`、精确部分退款金额 `ActualRefund`）；渠道同步成功或异步回调成功后由 `PaymentNotifyTxService.settleRefundSuccess` → `ReturnRefundCompletedHook` → 订单侧完成 `COMPLETED` + 触发 `OrderReturnCompletedHook`（**不再重复累加订单 `refunded_amount`**） | `ORIGINAL` |
 
 - 订单 `refunded_amount` 原子上限：`UPDATE biz_order SET refunded_amount = refunded_amount + #{amount}, version = version + 1 WHERE id = #{id} AND deleted = 0 AND refunded_amount + #{amount} <= paid_amount`，影响行数必须 `== 1`，否则 `409 RETURN_409_002`。线上路由在就绪事务内预占，其他路由在完成事务内累加。
-- 部分退款不得把订单状态改为 `REFUNDED`；`PaymentNotifyTxService.settleRefundSuccess` 仅在 `refund.returnId IS NULL AND order.status='REFUNDING'` 时调用 `markRefundCompleted`（整单自助秒退），售后退货退款（`returnId != null`）只调用 `ReturnRefundCompletedHook`。
+- 部分退款不得把订单状态改为 `REFUNDED`；`PaymentNotifyTxService.settleRefundSuccess` 仅在 `refund.returnId IS NULL AND order.status='REFUNDING'` 时调用 `markRefundCompleted`（整单自助秒退），售后退货退款（`returnId != null`，`biz_type IS RETURN_GOODS/DAMAGE_REFUND`）只调用 `ReturnRefundCompletedHook`。
+- 线上就绪态重试：`approve`（`DAMAGE_REFUND + APPROVED + refund_type=ORIGINAL`）与 `receive`（`RETURN_GOODS + GOODS_RECEIVED + refund_type=ORIGINAL`）幂等重试时重新返回线上退款触发数据，由 `OrderRefundTriggerSpi` 以同一 `idempotentKey=refund:{returnId}:ORIGINAL` / `out_refund_no=returnNo:R` 重发；`RefundService` 对已存在的 `PENDING/PROCESSING/SUCCESS` 退款单幂等，不会重复扣款。
 - 售后完成 `COMPLETED` 时若整单主品全部退清且无其他在途退货，订单置 `REFUNDED`（`cancel_type='AFTER_SALE_REFUND'`）；否则保留原履约状态。
 
 ## 6. 赠品欠款处置

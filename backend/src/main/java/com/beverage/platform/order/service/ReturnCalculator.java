@@ -12,7 +12,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import com.beverage.platform.common.enums.GiftRefundMode;
+import com.beverage.platform.common.enums.GiftRuleType;
 import com.beverage.platform.common.enums.OrderItemType;
+import com.beverage.platform.common.enums.ReturnItemRefundDeductType;
 import com.beverage.platform.common.enums.ReturnType;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
@@ -226,10 +228,10 @@ public class ReturnCalculator {
             }
             An = OrderItemSupport.scale(An);
             BigDecimal entitled;
-            if ("FULL_AMOUNT_GIFT".equals(rule.ruleType())) {
+            if (GiftRuleType.FULL_AMOUNT_GIFT.name().equals(rule.ruleType())) {
                 entitled = rule.thresholdAmount() != null && An.compareTo(rule.thresholdAmount()) >= 0
                         ? E0 : OrderItemSupport.zero();
-            } else if ("BUY_X_GIFT_Y".equals(rule.ruleType())) {
+            } else if (GiftRuleType.BUY_X_GIFT_Y.name().equals(rule.ruleType())) {
                 if (rule.thresholdQty() == null || rule.thresholdQty() < 1
                         || rule.giftQty() == null || rule.giftQty() < 1) {
                     entitled = E0;
@@ -271,7 +273,8 @@ public class ReturnCalculator {
                 int remainingGift = Math.max(0, G0 - occupiedGiftOther);
                 int returnQty = Math.min(required, remainingGift);
                 if (returnQty > 0) {
-                    plannedItems.add(new PlannedItem(gift, returnQty, OrderItemSupport.zero(), "GIFT_RETURNED"));
+                    plannedItems.add(new PlannedItem(gift, returnQty, OrderItemSupport.zero(),
+                            ReturnItemRefundDeductType.GIFT_RETURNED.name()));
                 }
                 effects.add(new PlannedGiftEffect(gift.getId(), cumulative, newDeductRaw,
                         OrderItemSupport.zero(), GiftRefundMode.RETURN_GIFT.name(), returnQty, true));

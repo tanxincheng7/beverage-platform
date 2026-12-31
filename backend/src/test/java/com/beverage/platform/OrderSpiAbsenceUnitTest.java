@@ -31,6 +31,7 @@ import com.beverage.platform.order.dto.OrderDetailVo;
 import com.beverage.platform.order.dto.ShipRequest;
 import com.beverage.platform.order.entity.Order;
 import com.beverage.platform.order.mapper.OrderMapper;
+import com.beverage.platform.order.mapper.ReturnOrderMapper;
 import com.beverage.platform.order.service.OrderCancelOutcome;
 import com.beverage.platform.order.service.OrderCancelService;
 import com.beverage.platform.order.service.OrderCancelTxProcessor;
@@ -132,11 +133,13 @@ class OrderSpiAbsenceUnitTest {
         order.setStatus("PAID_WAIT_PICK");
         order.setVersion(0);
 
-        when(orderQueryService.requireOrder(3L)).thenReturn(order);
+        ReturnOrderMapper returnOrderMapper = mock(ReturnOrderMapper.class);
+        when(returnOrderMapper.selectCount(any())).thenReturn(0L);
+        when(orderMapper.selectByIdForUpdate(3L)).thenReturn(order);
         when(creditProvider.getIfAvailable()).thenReturn(null);
 
         OrderCancelTxProcessor processor = new OrderCancelTxProcessor(orderMapper, orderQueryService, stockFacade,
-                creditProvider);
+                creditProvider, returnOrderMapper);
 
         BizException ex = assertThrows(BizException.class, () -> processor.cancelByOwner(3L, 9301L, 9681L));
         assertEquals("COMMON_400_003", ex.getErrorCode().code());

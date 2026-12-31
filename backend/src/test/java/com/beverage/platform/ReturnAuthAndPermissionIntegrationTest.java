@@ -155,6 +155,51 @@ class ReturnAuthAndPermissionIntegrationTest extends ReturnIntegrationTestSuppor
     }
 
     @Test
+    void inFlightReturnBlocksSelfCancelAndCancelledOrderRejectsApproval() throws Exception {
+        seedCreditBase();
+        createAdminUser();
+        String ownerToken = loginAndGetToken("13900009681");
+        String adminToken = adminToken();
+
+        long orderId = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
+        long itemId = orderItemId(orderId, "NORMAL");
+        HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]",
+                returnItemsJson(itemId, 1));
+        assertEquals(200, submitted.statusCode(), submitted.body());
+        long returnId = parse(submitted.body()).path("data").path("id").asLong();
+
+        // 存在 PENDING 在途退货：禁止 PAID_WAIT_PICK 订单自助秒退
+        HttpResponse<String> blocked = postEmpty("/api/v1/store/orders/" + orderId + "/cancel", ownerToken);
+        assertEquals(409, blocked.statusCode(), blocked.body());
+        assertEquals("ORDER_409_001", parse(blocked.body()).path("code").asText());
+        assertEquals("PAID_WAIT_PICK", orderStatus(orderId));
+
+        // 撤回退货后释放占用，可正常自助秒退（原路退款）
+        HttpResponse<String> withdrawn = postEmpty("/api/v1/store/returns/" + returnId + "/cancel", ownerToken);
+        assertEquals(200, withdrawn.statusCode(), withdrawn.body());
+        stubWechatRefundProcessing("RF-CANCEL-1", 2000, 2000);
+        HttpResponse<String> cancelled = postEmpty("/api/v1/store/orders/" + orderId + "/cancel", ownerToken);
+        assertEquals(200, cancelled.statusCode(), cancelled.body());
+        assertEquals("REFUNDING", orderStatus(orderId));
+        assertEquals("SELF_INSTANT_REFUND", jdbcTemplate.queryForObject(
+                "SELECT cancel_type FROM biz_order WHERE id = ?", String.class, orderId));
+
+        // 退货 PENDING 期间订单被置为 CANCELLED（模拟异常/外部状态）：审核通过入口重新校验订单状态 → 409 RETURN_409_001
+        long orderId2 = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
+        long itemId2 = orderItemId(orderId2, "NORMAL");
+        HttpResponse<String> submitted2 = submitReturn(ownerToken, orderId2, "RETURN_GOODS", null, "[]",
+                returnItemsJson(itemId2, 1));
+        assertEquals(200, submitted2.statusCode(), submitted2.body());
+        long returnId2 = parse(submitted2.body()).path("data").path("id").asLong();
+        jdbcTemplate.update("UPDATE biz_order SET status = 'CANCELLED' WHERE id = ?", orderId2);
+        HttpResponse<String> approveCancelled = approveReturn(adminToken, returnId2);
+        assertEquals(409, approveCancelled.statusCode(), approveCancelled.body());
+        assertEquals("RETURN_409_001", parse(approveCancelled.body()).path("code").asText());
+        assertEquals("PENDING", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_return_order WHERE id = ?", String.class, returnId2));
+    }
+
+    @Test
     void hookExceptionIsNotSwallowedAndRollsBackCompletion() throws Exception {
         seedCreditBase();
         createAdminUser();

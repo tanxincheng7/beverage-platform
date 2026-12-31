@@ -174,4 +174,48 @@ class ReturnOnlineDamageRefundIntegrationTest extends ReturnIntegrationTestSuppo
                         com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo("/v3/refund/domestic/refunds")))
                 .size());
     }
+
+    @Test
+    void onlineTriggerFailureKeepsReadyStateAndApproveRetryReTriggersIdempotently() throws Exception {
+        seedCreditBase();
+        createAdminUser();
+        String ownerToken = loginAndGetToken("13900009681");
+        String adminToken = adminToken();
+        long orderId = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
+        long paymentId = paymentIdOf(orderId);
+        String paymentNo = jdbcTemplate.queryForObject(
+                "SELECT payment_no FROM biz_payment_record WHERE id = ?", String.class, paymentId);
+        long itemId = orderItemId(orderId, "NORMAL");
+        HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "DAMAGE_REFUND", null,
+                evidenceJson("https://example.com/damage-retry.jpg"), returnItemsJson(itemId, 1));
+        assertEquals(200, submitted.statusCode(), submitted.body());
+        long returnId = parse(submitted.body()).path("data").path("id").asLong();
+
+        // 模拟原支付单解析失败（支付记录暂不可见）：线上触发失败被捕获，退货单保持就绪 + 已预占上限
+        jdbcTemplate.update("UPDATE biz_payment_record SET status = 'FAILED' WHERE id = ?", paymentId);
+        HttpResponse<String> firstApprove = approveReturn(adminToken, returnId);
+        assertEquals(200, firstApprove.statusCode(), firstApprove.body());
+        assertEquals("APPROVED", parse(firstApprove.body()).path("data").path("status").asText());
+        assertEquals("ORIGINAL", parse(firstApprove.body()).path("data").path("refundType").asText());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_refund_record WHERE return_id = ?", returnId));
+        assertEquals(0, bd("10.00").compareTo(dec("SELECT refunded_amount FROM biz_order WHERE id = ?", orderId)));
+        assertEquals(0, TestOrderReturnCompletedHookRecorder.events().size());
+
+        // 恢复支付单并幂等重试 approve：同一幂等键 refund:{returnId}:ORIGINAL 重新触发并完成
+        jdbcTemplate.update("UPDATE biz_payment_record SET status = 'SUCCESS' WHERE id = ?", paymentId);
+        stubWechatRefundSuccess("RF-RETRY-001", 2000, 1000);
+        HttpResponse<String> retry = approveReturn(adminToken, returnId);
+        assertEquals(200, retry.statusCode(), retry.body());
+        assertEquals("COMPLETED", parse(retry.body()).path("data").path("status").asText());
+        assertEquals(1, count("SELECT COUNT(*) FROM biz_refund_record WHERE return_id = ? "
+                + "AND idempotent_key = ? AND status = 'SUCCESS'", returnId, "refund:" + returnId + ":ORIGINAL"));
+        // 订单 refunded_amount 只在就绪时预占一次，不重复累加
+        assertEquals(0, bd("10.00").compareTo(dec("SELECT refunded_amount FROM biz_order WHERE id = ?", orderId)));
+        assertEquals(0, bd("10.00").compareTo(dec(
+                "SELECT refunded_amount FROM biz_payment_record WHERE id = ?", paymentId)));
+        assertEquals("PAID_WAIT_PICK", orderStatus(orderId));
+        assertEquals(1, TestOrderReturnCompletedHookRecorder.events().size());
+        assertEquals(paymentNo, jdbcTemplate.queryForObject(
+                "SELECT payment_no FROM biz_payment_record WHERE id = ?", String.class, paymentId));
+    }
 }

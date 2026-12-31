@@ -217,8 +217,7 @@ public class PaymentNotifyTxService {
 
     private static boolean isAfterSaleRefund(String bizType) {
         return RefundBizType.RETURN_GOODS.name().equals(bizType)
-                || RefundBizType.DAMAGE_REFUND.name().equals(bizType)
-                || RefundBizType.FREIGHT.name().equals(bizType);
+                || RefundBizType.DAMAGE_REFUND.name().equals(bizType);
     }
 
     private void markLogSuccess(Long notifyLogId, LocalDateTime time) {
