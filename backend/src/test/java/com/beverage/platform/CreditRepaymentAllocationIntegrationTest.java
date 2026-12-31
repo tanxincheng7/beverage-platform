@@ -163,6 +163,11 @@ class CreditRepaymentAllocationIntegrationTest extends CreditIntegrationTestSupp
         assertEquals(422, planTooLarge.statusCode(), planTooLarge.body());
         assertEquals("CREDIT_422_001", parse(planTooLarge.body()).path("code").asText());
 
+        HttpResponse<String> nonPositive = postJson("/api/v1/admin/credit/repayments/" + second + "/approve",
+                "{\"allocations\":[{\"billId\":8101,\"amount\":\"0.00\"}]}", financeToken);
+        assertEquals(422, nonPositive.statusCode(), nonPositive.body());
+        assertEquals("CREDIT_422_001", parse(nonPositive.body()).path("code").asText());
+
         // 合法指定计划结清账单 8101 → SETTLED + 钩子仅该账单
         HttpResponse<String> finish = postJson("/api/v1/admin/credit/repayments/" + second + "/approve",
                 "{\"allocations\":[{\"billId\":8101,\"amount\":\"10.00\"}]}", financeToken);

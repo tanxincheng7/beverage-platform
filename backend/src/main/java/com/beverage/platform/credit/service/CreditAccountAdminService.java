@@ -105,8 +105,12 @@ public class CreditAccountAdminService {
         if (requestNo == null || requestNo.isBlank()) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "调额请求号不能为空");
         }
+        String normalizedRequestNo = requestNo.trim();
+        if (!normalizedRequestNo.matches("[A-Za-z0-9_-]{1,64}")) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "调额请求号仅允许字母、数字、下划线、连字符");
+        }
         CreditAccount account = requireAccountForUpdate(storeId);
-        String key = "credit:adjust:" + requestNo.trim();
+        String key = "credit:adjust:" + normalizedRequestNo;
         CreditLedger existingLedger = creditLedgerMapper.selectByIdempotentKey(key);
         if (existingLedger != null) {
             if (!account.getId().equals(existingLedger.getAccountId())) {

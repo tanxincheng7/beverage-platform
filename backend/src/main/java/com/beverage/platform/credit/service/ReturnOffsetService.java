@@ -85,7 +85,12 @@ public class ReturnOffsetService {
         }
         CreditAccount account = creditAccountMapper.selectByStoreIdForUpdate(command.storeId());
         if (account == null) {
-            throw new BizException(CreditErrorCode.ACCOUNT_NOT_FOUND);
+            // 无授信账户（或账户已不存在）无欠款可冲抵：全额转预存款，不阻塞退货审核
+            return prepayOnly(command, amount, link.getBillId(), CreditAmounts.zero());
+        }
+        CreditLedger concurrent = creditLedgerMapper.selectByIdempotentKey(key);
+        if (concurrent != null) {
+            return replayResult(command, concurrent);
         }
         CreditBill bill = creditBillMapper.selectByIdForUpdate(link.getBillId());
         if (bill == null || !account.getId().equals(bill.getAccountId())) {

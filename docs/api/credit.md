@@ -56,7 +56,7 @@
 | `POST` | `/api/v1/admin/credit/accounts` | 开户：`{ "storeId": 9301, "totalCredit": "1000.00", "remark": "..." }`；门店须存在（否则 `COMMON_404_001`）；同门店已存在账户时幂等返回既有账户（不重复调额）；初始 `available_amount=total_credit`、`status=NORMAL`、`manual_frozen=0`、`overdue_locked=0`；写 `biz_credit_ledger`（`CREDIT_ADJUST`，`change_amount=total_credit`，`idempotent_key=credit:adjust:open:{accountId}`） |
 | `GET` | `/api/v1/admin/credit/accounts` | 账户列表（可选 `status` 过滤） |
 | `GET` | `/api/v1/admin/credit/accounts/{storeId}` | 按门店查询账户，不存在 `404 CREDIT_404_001` |
-| `POST` | `/api/v1/admin/credit/accounts/{storeId}/adjust-limit` | 调额：`{ "totalCredit": "1200.00", "requestNo": "ADJ-001", "remark": "..." }`；`requestNo` 必填 `<=64`；`totalCredit >= 0` 且调整后 `available_amount >= 0`（否则 `409 CREDIT_409_003`）；条件更新 `WHERE id=? AND version=?`，失败 `409 CREDIT_409_006`；写 `CREDIT_ADJUST`（`change_amount=新总额-旧总额`，`idempotent_key=credit:adjust:{requestNo}`，重复 `requestNo` 幂等返回当前账户） |
+| `POST` | `/api/v1/admin/credit/accounts/{storeId}/adjust-limit` | 调额：`{ "totalCredit": "1200.00", "requestNo": "ADJ-001", "remark": "..." }`；`requestNo` 必填 `<=64` 且仅允许 `[A-Za-z0-9_-]`（防止与开户键 `credit:adjust:open:{accountId}` 命名空间冲突）；`totalCredit >= 0` 且调整后 `available_amount >= 0`（否则 `409 CREDIT_409_003`）；条件更新 `WHERE id=? AND version=?`，失败 `409 CREDIT_409_006`；写 `CREDIT_ADJUST`（`change_amount=新总额-旧总额`，`idempotent_key=credit:adjust:{requestNo}`，重复 `requestNo` 幂等返回当前账户） |
 | `POST` | `/api/v1/admin/credit/accounts/{storeId}/freeze` | 人工冻结：`{ "reason": "..." }`；置 `manual_frozen=1` 并按投影刷新 `status`；幂等 |
 | `POST` | `/api/v1/admin/credit/accounts/{storeId}/unfreeze` | 人工解冻：`{ "reason": "..." }`；置 `manual_frozen=0` 并按投影刷新 `status`；不解除 `overdue_locked` |
 | `GET` | `/api/v1/admin/credit/bills` | 账单列表（可选 `storeId`、`status`） |

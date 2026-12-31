@@ -63,11 +63,16 @@ class CreditAccountAdminProjectionIntegrationTest extends CreditIntegrationTestS
         assertEquals(200, adjusted.statusCode(), adjusted.body());
         assertEquals("150.00", parse(adjusted.body()).path("data").path("totalCredit").asText());
         assertEquals("150.00", parse(adjusted.body()).path("data").path("availableAmount").asText());
-        HttpResponse<String> adjustedReplay = postJson("/api/v1/admin/credit/accounts/9301/adjust-limit",
+        HttpResponse<String> replayAdjust = postJson("/api/v1/admin/credit/accounts/9301/adjust-limit",
                 "{\"totalCredit\":\"150.00\",\"requestNo\":\"ADJ-001\"}", financeToken);
-        assertEquals(200, adjustedReplay.statusCode(), adjustedReplay.body());
+        assertEquals(200, replayAdjust.statusCode(), replayAdjust.body());
         assertEquals(1, count("SELECT COUNT(*) FROM biz_credit_ledger WHERE idempotent_key = 'credit:adjust:ADJ-001' "
                 + "AND change_amount = 50.00"));
+        // requestNo 命名空间保护：含冒号（如 open:{id}）等非法字符直接 400
+        HttpResponse<String> badRequestNo = postJson("/api/v1/admin/credit/accounts/9301/adjust-limit",
+                "{\"totalCredit\":\"150.00\",\"requestNo\":\"open:" + accountId + "\"}", financeToken);
+        assertEquals(400, badRequestNo.statusCode(), badRequestNo.body());
+        assertEquals("COMMON_400_001", parse(badRequestNo.body()).path("code").asText());
 
         // 模拟已出库欠款 10.00（账单逾期）后调额低于已用+冻结 → 409 CREDIT_409_003
         jdbcTemplate.update("UPDATE biz_credit_account SET used_amount = 10.00, available_amount = 140.00 WHERE id = ?",

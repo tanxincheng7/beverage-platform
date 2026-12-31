@@ -140,5 +140,14 @@ class CreditReturnOffsetIntegrationTest extends CreditIntegrationTestSupport {
         assertMoney("15.00", noBill.prepayAmount());
         assertMoney("40.00", creditFacade.getPrepayAccount(STORE).balance());
         assertEquals(2, creditFacade.listPrepayLedgers(STORE).size());
+
+        // 有账单关联但门店无授信账户：无欠款可冲抵，降级全额转预存并返回 offset=0
+        seedBillOrder(94099L, 8499L, 74099L, STORE, "10.00");
+        ReturnOffsetResult noAccount = creditFacade.offsetReturnAgainstOrderBill(
+                new ReturnOffsetCommand(702L, 74099L, STORE, bd("5.00"), OWNER, "账户缺失退货"));
+        assertMoney("0.00", noAccount.offsetAmount());
+        assertMoney("5.00", noAccount.prepayAmount());
+        assertMoney("45.00", creditFacade.getPrepayAccount(STORE).balance());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_credit_ledger WHERE idempotent_key = 'credit:return:702'"));
     }
 }
