@@ -69,10 +69,10 @@ public class WithdrawService {
             return DistAssembler.toWithdrawVo(requireSameRequest(existing, userId, amount, bankAccountName, bankName,
                     cardMask), jsonMapper);
         }
-        // 先锁账户行，再在锁内重查幂等键（FOR UPDATE 当前读，绕过 MyBatis 一级缓存并读取最新已提交记录）：
-        // 并发同 requestNo 的后来者在此等待首笔提交后可见既有申请，避免首笔占满余额时误报余额不足，也避免重复冻结
+        // 先锁账户行，再在锁内以非锁定当前读重查幂等键（绕过 MyBatis 一级缓存，读取最新已提交记录）：
+        // 账户行锁已串行化同用户提交，不再锁提现单，消除与 pay/reject（先锁提现单再锁账户）的 AB-BA 锁序反转
         accountService.lockAccount(userId);
-        existing = withdrawMapper.selectByIdempotentKeyForUpdate(key);
+        existing = withdrawMapper.selectByIdempotentKeyFresh(key);
         if (existing != null) {
             return DistAssembler.toWithdrawVo(requireSameRequest(existing, userId, amount, bankAccountName, bankName,
                     cardMask), jsonMapper);

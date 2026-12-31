@@ -1,0 +1,335 @@
+package com.beverage.platform;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.JsonNode;
+
+/**
+ * 验收场景 2：发票抬头与开票申请——
+ * 企业/专票校验；跨店 IDOR 403；后端按 total_amount - refunded_amount 重算；并发/重复包含同一订单 →
+ * 恰 1 笔成功另 1 笔 409 INVOICE_409_001；驳回释放订单可重提；财务非法非 PDF 被拒、合法 %PDF- 置 ISSUED；非财务 403。
+ */
+class InvoiceIntegrationTest extends SfaInvoiceExportTestSupport {
+
+    private static final long OWNER_A = 9110L;
+    private static final String OWNER_A_PHONE = "13900009110";
+    private static final long STAFF_A = 9111L;
+    private static final String STAFF_A_PHONE = "13900009111";
+    private static final long OWNER_B = 9112L;
+    private static final String OWNER_B_PHONE = "13900009112";
+    private static final long STORE_A = 9230L;
+    private static final long STORE_B = 9231L;
+
+    private void seedInvoiceBase() {
+        seedCreditBase();
+        createUser(OWNER_A, OWNER_A_PHONE, "门店老板A", null, "STORE_OWNER");
+        createUser(STAFF_A, STAFF_A_PHONE, "门店店员A", null, "STORE_STAFF");
+        createUser(OWNER_B, OWNER_B_PHONE, "门店老板B", null, "STORE_OWNER");
+        createOwnedStore(STORE_A, OWNER_A, "APPROVED", "330000", "330100", "STANDARD", 1);
+        createMember(STORE_A * 10 + 2, STORE_A, STAFF_A, "STAFF", "ENABLED", 0, "ORDER_VIEW");
+        createOwnedStore(STORE_B, OWNER_B, "APPROVED", "310000", "310100", "STANDARD", 1);
+    }
+
+    private HttpResponse<String> createTitle(String token, String titleType, String name, String taxNo,
+                                             boolean fullSpecial, int isDefault) throws Exception {
+        StringBuilder body = new StringBuilder("{\"titleType\":\"").append(titleType)
+                .append("\",\"titleName\":\"").append(name).append("\",\"isDefault\":").append(isDefault);
+        if (taxNo != null) {
+            body.append(",\"taxNo\":\"").append(taxNo).append("\"");
+        }
+        if (fullSpecial) {
+            body.append(",\"bankName\":\"工商银行杭州分行\",\"bankAccount\":\"6222020202021234\","
+                    + "\"address\":\"杭州市西湖区文三路1号\",\"phone\":\"0571-88888888\",\"email\":\"invoice@example.com\"");
+        }
+        body.append("}");
+        return postJson("/api/v1/store/invoice-titles", body.toString(), token);
+    }
+
+    private long createSpecialTitle(String ownerToken) throws Exception {
+        HttpResponse<String> resp = createTitle(ownerToken, "ENTERPRISE", "杭州饮料商贸有限公司",
+                "91330100MA2XXXXX01", true, 0);
+        assertEquals(200, resp.statusCode(), resp.body());
+        return parse(resp.body()).path("data").path("id").asLong();
+    }
+
+    @Test
+    void titleValidationOwnershipIsolationStaffPermissionsAndDefaultExclusive() throws Exception {
+        seedInvoiceBase();
+        String ownerAToken = loginAndGetToken(OWNER_A_PHONE);
+        String staffAToken = loginAndGetToken(STAFF_A_PHONE);
+        String ownerBToken = loginAndGetToken(OWNER_B_PHONE);
+
+        HttpResponse<String> badEnterprise = createTitle(ownerAToken, "ENTERPRISE", "无税号企业", null, false, 0);
+        assertEquals(422, badEnterprise.statusCode(), badEnterprise.body());
+        assertEquals("INVOICE_422_001", parse(badEnterprise.body()).path("code").asText());
+
+        HttpResponse<String> personal1 = createTitle(ownerAToken, "PERSONAL", "个人抬头一", null, false, 1);
+        assertEquals(200, personal1.statusCode(), personal1.body());
+        long personal1Id = parse(personal1.body()).path("data").path("id").asLong();
+        HttpResponse<String> enterprise = createTitle(ownerAToken, "ENTERPRISE", "杭州饮料商贸有限公司",
+                "91330100MA2XXXXX01", true, 0);
+        assertEquals(200, enterprise.statusCode(), enterprise.body());
+        long enterpriseId = parse(enterprise.body()).path("data").path("id").asLong();
+        HttpResponse<String> personal2 = createTitle(ownerAToken, "PERSONAL", "个人抬头二", null, false, 1);
+        assertEquals(200, personal2.statusCode(), personal2.body());
+        long personal2Id = parse(personal2.body()).path("data").path("id").asLong();
+
+        // 门店成员可读，仅 OWNER 可写
+        HttpResponse<String> staffList = get("/api/v1/store/invoice-titles", staffAToken);
+        assertEquals(200, staffList.statusCode(), staffList.body());
+        assertEquals(3, parse(staffList.body()).path("data").size());
+        int defaults = 0;
+        for (JsonNode n : parse(staffList.body()).path("data")) {
+            if (n.path("isDefault").asInt() == 1) {
+                defaults++;
+                assertEquals(personal2Id, n.path("id").asLong(), "默认抬头应仅剩最新设置的一条");
+            }
+        }
+        assertEquals(1, defaults);
+        HttpResponse<String> staffCreate = createTitle(staffAToken, "PERSONAL", "店员无权新增", null, false, 0);
+        assertEquals(403, staffCreate.statusCode(), staffCreate.body());
+        assertEquals("AUTH_403_002", parse(staffCreate.body()).path("code").asText());
+
+        // 跨门店 IDOR：列表互不可见，按 ID 读写删一律 403 AUTH_403_001
+        HttpResponse<String> otherList = get("/api/v1/store/invoice-titles", ownerBToken);
+        assertEquals(200, otherList.statusCode(), otherList.body());
+        assertEquals(0, parse(otherList.body()).path("data").size());
+        HttpResponse<String> crossUpdate = putJson("/api/v1/store/invoice-titles/" + personal1Id,
+                "{\"titleType\":\"PERSONAL\",\"titleName\":\"篡改\"}", ownerBToken);
+        assertEquals(403, crossUpdate.statusCode(), crossUpdate.body());
+        assertEquals("AUTH_403_001", parse(crossUpdate.body()).path("code").asText());
+        HttpResponse<String> crossDelete = deleteReq("/api/v1/store/invoice-titles/" + enterpriseId, ownerBToken);
+        assertEquals(403, crossDelete.statusCode(), crossDelete.body());
+        assertEquals("AUTH_403_001", parse(crossDelete.body()).path("code").asText());
+
+        HttpResponse<String> deleted = deleteReq("/api/v1/store/invoice-titles/" + personal1Id, ownerAToken);
+        assertEquals(200, deleted.statusCode(), deleted.body());
+        HttpResponse<String> afterDelete = get("/api/v1/store/invoice-titles", ownerAToken);
+        assertEquals(200, afterDelete.statusCode(), afterDelete.body());
+        assertEquals(2, parse(afterDelete.body()).path("data").size());
+        assertTrue(!afterDelete.body().contains("个人抬头一"), "逻辑删除后列表不应再出现已删抬头");
+    }
+
+    @Test
+    void invoiceRequestRecalculatesAmountRejectsInvalidOrdersAndFinanceWorkflow() throws Exception {
+        seedInvoiceBase();
+        String ownerAToken = loginAndGetToken(OWNER_A_PHONE);
+        String ownerBToken = loginAndGetToken(OWNER_B_PHONE);
+        String staffAToken = loginAndGetToken(STAFF_A_PHONE);
+        String financeToken = financeToken();
+        String warehouseToken = loginAndGetToken("13900009680");
+        long titleId = createSpecialTitle(ownerAToken);
+        long personalTitleId = parse(createTitle(ownerAToken, "PERSONAL", "个人抬头", null, false, 0).body())
+                .path("data").path("id").asLong();
+
+        LocalDateTime now = LocalDateTime.now();
+        seedBizOrder(74401L, "ORD-74401", STORE_A, "IT-店铺9230", OWNER_A, "PAID_WAIT_PICK", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "120.00", "0.00", "120.00", "120.00", "20.00", null,
+                now, null);
+        seedBizOrder(74402L, "ORD-74402", STORE_A, "IT-店铺9230", OWNER_A, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "50.00", "0.00", "50.00", "50.00", "0.00", null,
+                now, now);
+        seedBizOrder(74403L, "ORD-74403", STORE_A, "IT-店铺9230", OWNER_A, "WAIT_PAY", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "100.00", "0.00", "100.00", "0.00", "0.00", null,
+                now, null);
+        seedBizOrder(74404L, "ORD-74404", STORE_B, "IT-店铺9231", OWNER_B, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "李四", "13800002222", "80.00", "0.00", "80.00", "80.00", "0.00", null,
+                now, now);
+        seedBizOrder(74405L, "ORD-74405", STORE_A, "IT-店铺9230", OWNER_A, "COMPLETED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "80.00", "0.00", "80.00", "80.00", "80.00", null,
+                now, now);
+        seedBizOrder(74406L, "ORD-74406", STORE_A, "IT-店铺9230", OWNER_A, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "60.00", "0.00", "60.00", "60.00", "0.00", null,
+                now, now);
+
+        // 后端忽略前端 totalAmount=0.01，按 (120-20)+(50-0)=150.00 重算
+        HttpResponse<String> submitted = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74402,74401],\"invoiceType\":\"SPECIAL\","
+                        + "\"remark\":\"专票申请\",\"totalAmount\":\"0.01\"}", ownerAToken);
+        assertEquals(200, submitted.statusCode(), submitted.body());
+        JsonNode data = parse(submitted.body()).path("data");
+        long requestId = data.path("id").asLong();
+        assertMoneyText("150.00", data.path("totalAmount").asText(), "后端重算开票金额");
+        assertEquals("SUBMITTED", data.path("status").asText());
+        assertEquals("SPECIAL", data.path("invoiceType").asText());
+        assertEquals(2, data.path("orderIds").size());
+        assertMoneyText("150.00", dec("SELECT total_amount FROM biz_invoice_request WHERE id = ?", requestId)
+                .toPlainString(), "DB 落库金额");
+        assertEquals(2, count("SELECT COUNT(*) FROM biz_invoice_request_order WHERE request_id = ?", requestId));
+
+        // 重复提交包含同一订单 → 409 INVOICE_409_001
+        HttpResponse<String> duplicate = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74401,74402],\"invoiceType\":\"SPECIAL\"}", ownerAToken);
+        assertEquals(409, duplicate.statusCode(), duplicate.body());
+        assertEquals("INVOICE_409_001", parse(duplicate.body()).path("code").asText());
+        HttpResponse<String> overlap = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74402],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(409, overlap.statusCode(), overlap.body());
+        assertEquals("INVOICE_409_001", parse(overlap.body()).path("code").asText());
+
+        // 跨店选单 403；未支付/全额退款 422；专票个人抬头 422；STAFF 提交 403 AUTH_403_002
+        HttpResponse<String> crossOrder = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74404],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(403, crossOrder.statusCode(), crossOrder.body());
+        assertEquals("AUTH_403_001", parse(crossOrder.body()).path("code").asText());
+        HttpResponse<String> unpaid = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74403],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(422, unpaid.statusCode(), unpaid.body());
+        assertEquals("INVOICE_422_001", parse(unpaid.body()).path("code").asText());
+        HttpResponse<String> fullRefund = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74405],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(422, fullRefund.statusCode(), fullRefund.body());
+        HttpResponse<String> personalSpecial = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + personalTitleId + ",\"orderIds\":[74406],\"invoiceType\":\"SPECIAL\"}",
+                ownerAToken);
+        assertEquals(422, personalSpecial.statusCode(), personalSpecial.body());
+        assertEquals("INVOICE_422_001", parse(personalSpecial.body()).path("code").asText());
+        HttpResponse<String> staffSubmit = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74406],\"invoiceType\":\"NORMAL\"}", staffAToken);
+        assertEquals(403, staffSubmit.statusCode(), staffSubmit.body());
+        assertEquals("AUTH_403_002", parse(staffSubmit.body()).path("code").asText());
+
+        // 跨店查单 403
+        HttpResponse<String> crossGet = get("/api/v1/store/invoice-requests/" + requestId, ownerBToken);
+        assertEquals(403, crossGet.statusCode(), crossGet.body());
+        assertEquals("AUTH_403_001", parse(crossGet.body()).path("code").asText());
+        HttpResponse<String> ownGet = get("/api/v1/store/invoice-requests/" + requestId, ownerAToken);
+        assertEquals(200, ownGet.statusCode(), ownGet.body());
+
+        // 非财务审批 403 AUTH_403_001
+        HttpResponse<String> warehouseDenied = postJson("/api/v1/admin/invoice-requests/" + requestId + "/process",
+                "{}", warehouseToken);
+        assertEquals(403, warehouseDenied.statusCode(), warehouseDenied.body());
+        assertEquals("AUTH_403_001", parse(warehouseDenied.body()).path("code").asText());
+
+        // 财务受理 PROCESSING（幂等）
+        HttpResponse<String> processed = postJson("/api/v1/admin/invoice-requests/" + requestId + "/process",
+                "{}", financeToken);
+        assertEquals(200, processed.statusCode(), processed.body());
+        assertEquals("PROCESSING", parse(processed.body()).path("data").path("status").asText());
+        HttpResponse<String> processedAgain = postJson("/api/v1/admin/invoice-requests/" + requestId + "/process",
+                "{}", financeToken);
+        assertEquals(200, processedAgain.statusCode(), processedAgain.body());
+        assertEquals("PROCESSING", parse(processedAgain.body()).path("data").path("status").asText());
+
+        // 非法非 PDF 被拒，状态仍 PROCESSING
+        HttpResponse<String> badPdf = postMultipart("/api/v1/admin/invoice-requests/" + requestId + "/issue",
+                financeToken, Map.of("invoiceNo", "FP20261231001"), "file", "bad.pdf", "application/pdf",
+                "not a pdf at all".getBytes(StandardCharsets.UTF_8));
+        assertEquals(400, badPdf.statusCode(), badPdf.body());
+        assertEquals("PROCESSING", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_invoice_request WHERE id = ?", String.class, requestId));
+        // 缺发票号
+        byte[] pdfBytes = "%PDF-1.4\n% test invoice\n%%EOF\n".getBytes(StandardCharsets.UTF_8);
+        HttpResponse<String> missingNo = postMultipart("/api/v1/admin/invoice-requests/" + requestId + "/issue",
+                financeToken, Map.of(), "file", "invoice.pdf", "application/pdf", pdfBytes);
+        assertEquals(400, missingNo.statusCode(), missingNo.body());
+
+        // 合法 %PDF- 置 ISSUED 并经对象存储落盘
+        HttpResponse<String> issued = postMultipart("/api/v1/admin/invoice-requests/" + requestId + "/issue",
+                financeToken, Map.of("invoiceNo", "FP20261231001"), "file", "invoice.pdf", "application/pdf",
+                pdfBytes);
+        assertEquals(200, issued.statusCode(), issued.body());
+        JsonNode issuedData = parse(issued.body()).path("data");
+        assertEquals("ISSUED", issuedData.path("status").asText());
+        assertEquals("FP20261231001", issuedData.path("invoiceNo").asText());
+        assertEquals(FINANCE_USER, issuedData.path("handleBy").asLong());
+        String pdfKey = issuedData.path("invoicePdfUrl").asText();
+        assertTrue(pdfKey.startsWith("invoice/" + requestId + "/") && pdfKey.endsWith(".pdf"));
+        assertEquals(pdfBytes.length, objectStorage.getObject(pdfKey).length);
+        HttpResponse<String> rejectIssued = postJson("/api/v1/admin/invoice-requests/" + requestId + "/reject",
+                "{\"reason\":\"已开票不可驳回\"}", financeToken);
+        assertEquals(409, rejectIssued.statusCode(), rejectIssued.body());
+        assertEquals("INVOICE_409_001", parse(rejectIssued.body()).path("code").asText());
+        HttpResponse<String> reissue = postMultipart("/api/v1/admin/invoice-requests/" + requestId + "/issue",
+                financeToken, Map.of("invoiceNo", "FP20261231002"), "file", "invoice2.pdf", "application/pdf",
+                pdfBytes);
+        assertEquals(409, reissue.statusCode(), reissue.body());
+        assertEquals("INVOICE_409_001", parse(reissue.body()).path("code").asText());
+
+        // 驳回释放订单：空白原因 400；合法驳回删除关联；同订单可重新申请；PROCESSING 也可驳回
+        HttpResponse<String> rejectReq = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74406],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(200, rejectReq.statusCode(), rejectReq.body());
+        long rejectRequestId = parse(rejectReq.body()).path("data").path("id").asLong();
+        HttpResponse<String> blankReason = postJson("/api/v1/admin/invoice-requests/" + rejectRequestId + "/reject",
+                "{\"reason\":\"  \"}", financeToken);
+        assertEquals(400, blankReason.statusCode(), blankReason.body());
+        HttpResponse<String> rejected = postJson("/api/v1/admin/invoice-requests/" + rejectRequestId + "/reject",
+                "{\"reason\":\"抬头有误\"}", financeToken);
+        assertEquals(200, rejected.statusCode(), rejected.body());
+        assertEquals("REJECTED", parse(rejected.body()).path("data").path("status").asText());
+        assertEquals("抬头有误", parse(rejected.body()).path("data").path("rejectReason").asText());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_invoice_request_order WHERE request_id = ?", rejectRequestId));
+        HttpResponse<String> resubmit = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74406],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(200, resubmit.statusCode(), resubmit.body());
+        long resubmittedId = parse(resubmit.body()).path("data").path("id").asLong();
+        postJson("/api/v1/admin/invoice-requests/" + resubmittedId + "/process", "{}", financeToken);
+        HttpResponse<String> rejectProcessing = postJson("/api/v1/admin/invoice-requests/" + resubmittedId + "/reject",
+                "{\"reason\":\"受理后驳回\"}", financeToken);
+        assertEquals(200, rejectProcessing.statusCode(), rejectProcessing.body());
+        assertEquals("REJECTED", parse(rejectProcessing.body()).path("data").path("status").asText());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_invoice_request_order WHERE order_id = 74406"));
+        HttpResponse<String> rejectReplay = postJson("/api/v1/admin/invoice-requests/" + resubmittedId + "/reject",
+                "{\"reason\":\"再次驳回\"}", financeToken);
+        assertEquals(409, rejectReplay.statusCode(), rejectReplay.body());
+        assertEquals("INVOICE_409_001", parse(rejectReplay.body()).path("code").asText());
+    }
+
+    @Test
+    void concurrentRequestsContainingSameOrderOnlyOneSucceeds() throws Exception {
+        seedInvoiceBase();
+        String ownerAToken = loginAndGetToken(OWNER_A_PHONE);
+        long titleId = createSpecialTitle(ownerAToken);
+        LocalDateTime now = LocalDateTime.now();
+        seedBizOrder(74410L, "ORD-74410", STORE_A, "IT-店铺9230", OWNER_A, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "40.00", "0.00", "40.00", "40.00", "0.00", null,
+                now, now);
+        seedBizOrder(74411L, "ORD-74411", STORE_A, "IT-店铺9230", OWNER_A, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "25.00", "0.00", "25.00", "25.00", "0.00", null,
+                now, now);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<HttpResponse<String>> first = pool.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return postJson("/api/v1/store/invoice-requests",
+                        "{\"titleId\":" + titleId + ",\"orderIds\":[74410],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+            });
+            Future<HttpResponse<String>> second = pool.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return postJson("/api/v1/store/invoice-requests",
+                        "{\"titleId\":" + titleId + ",\"orderIds\":[74410,74411],\"invoiceType\":\"NORMAL\"}",
+                        ownerAToken);
+            });
+            start.countDown();
+            HttpResponse<String> r1 = first.get(30, TimeUnit.SECONDS);
+            HttpResponse<String> r2 = second.get(30, TimeUnit.SECONDS);
+            int successes = (r1.statusCode() == 200 ? 1 : 0) + (r2.statusCode() == 200 ? 1 : 0);
+            int conflicts = (r1.statusCode() == 409 ? 1 : 0) + (r2.statusCode() == 409 ? 1 : 0);
+            assertEquals(1, successes, "并发包含同一订单的申请恰 1 笔成功: r1=" + r1.body() + " r2=" + r2.body());
+            assertEquals(1, conflicts, "另 1 笔必须 409: r1=" + r1.body() + " r2=" + r2.body());
+            HttpResponse<String> loser = r1.statusCode() == 409 ? r1 : r2;
+            assertEquals("INVOICE_409_001", parse(loser.body()).path("code").asText());
+            assertEquals(1, count("SELECT COUNT(*) FROM biz_invoice_request_order WHERE order_id = 74410"));
+        } finally {
+            pool.shutdownNow();
+        }
+        assertTrue(!parse(get("/api/v1/store/invoice-requests", ownerAToken).body()).path("data").isEmpty());
+    }
+}

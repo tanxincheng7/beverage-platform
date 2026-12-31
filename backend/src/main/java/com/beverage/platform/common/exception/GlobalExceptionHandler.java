@@ -17,6 +17,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -73,6 +74,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
     public ResponseEntity<ApiResult<Void>> handleParamError(Exception e) {
         return build(CommonErrorCode.BAD_REQUEST, CommonErrorCode.BAD_REQUEST.message());
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<ApiResult<Void>> handleMultipart(MultipartException e) {
+        return build(CommonErrorCode.BAD_REQUEST, "上传文件大小或格式非法");
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

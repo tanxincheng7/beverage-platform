@@ -3,6 +3,7 @@ package com.beverage.platform.dist.mapper;
 import java.time.LocalDateTime;
 
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -19,8 +20,10 @@ public interface CommissionWithdrawMapper extends BaseMapper<CommissionWithdraw>
     @Select("SELECT * FROM biz_commission_withdraw WHERE idempotent_key = #{key} LIMIT 1")
     CommissionWithdraw selectByIdempotentKey(@Param("key") String key);
 
-    @Select("SELECT * FROM biz_commission_withdraw WHERE idempotent_key = #{key} LIMIT 1 FOR UPDATE")
-    CommissionWithdraw selectByIdempotentKeyForUpdate(@Param("key") String key);
+    /** 非锁定当前读（清空 MyBatis 一级缓存）重查幂等键：账户行锁已串行化同用户提交，无需再锁提现单 */
+    @Select("SELECT * FROM biz_commission_withdraw WHERE idempotent_key = #{key} LIMIT 1")
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    CommissionWithdraw selectByIdempotentKeyFresh(@Param("key") String key);
 
     @Update("""
             UPDATE biz_commission_withdraw
