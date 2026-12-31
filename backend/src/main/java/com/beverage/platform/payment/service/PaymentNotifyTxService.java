@@ -26,7 +26,6 @@ import com.beverage.platform.payment.entity.RefundRecord;
 import com.beverage.platform.payment.error.PaymentErrorCode;
 import com.beverage.platform.payment.mapper.NotifyLogMapper;
 import com.beverage.platform.payment.mapper.PaymentRecordMapper;
-import com.beverage.platform.payment.entity.RefundRecord;
 import com.beverage.platform.payment.mapper.RefundRecordMapper;
 import com.beverage.platform.payment.support.PaymentAmounts;
 

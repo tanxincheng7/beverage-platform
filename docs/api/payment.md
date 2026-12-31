@@ -188,6 +188,8 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
   - 先 `queryRefund(outRefundNo)`：`SUCCESS` → 幂等完结（累计退款 + `markRefundCompleted`）；`PROCESSING` → 更新为 `PROCESSING`；`CLOSED/ABNORMAL` → `FAILED`；`NOT_FOUND` → 以**相同 `out_refund_no`** 重试 `refund`；
   - 网关异常 → `retry_count + 1`、`last_retry_time=now`、保持原状态，**同一退款单绝不换号重退**。
 
+> 说明：若渠道退款结果/查单为 `FAILED`，`biz_refund_record` 进入既有 `FAILED` 终态，不再由补偿任务自动换号重试；售后退货单保持就绪态并需人工核对处置（详见 `docs/api/return.md` §5）。
+
 ### 6.3 幂等键汇总
 
 | 场景 | 幂等键 |

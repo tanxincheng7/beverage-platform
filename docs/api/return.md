@@ -180,7 +180,7 @@ FreightRefund = (wholeOrder AND 该订单历史退货从未退过运费(freight_
 
 - 订单 `refunded_amount` 原子上限：`UPDATE biz_order SET refunded_amount = refunded_amount + #{amount}, version = version + 1 WHERE id = #{id} AND deleted = 0 AND refunded_amount + #{amount} <= paid_amount`，影响行数必须 `== 1`，否则 `409 RETURN_409_002`。线上路由在就绪事务内预占，其他路由在完成事务内累加。
 - 部分退款不得把订单状态改为 `REFUNDED`；`PaymentNotifyTxService.settleRefundSuccess` 仅在 `refund.returnId IS NULL AND order.status='REFUNDING'` 时调用 `markRefundCompleted`（整单自助秒退），售后退货退款（`returnId != null`，`biz_type IS RETURN_GOODS/DAMAGE_REFUND`）只调用 `ReturnRefundCompletedHook`。
-- 线上就绪态重试：`approve`（`DAMAGE_REFUND + APPROVED + refund_type=ORIGINAL`）与 `receive`（`RETURN_GOODS + GOODS_RECEIVED + refund_type=ORIGINAL`）幂等重试时重新返回线上退款触发数据，由 `OrderRefundTriggerSpi` 以同一 `idempotentKey=refund:{returnId}:ORIGINAL` / `out_refund_no=returnNo:R` 重发；`RefundService` 对已存在的 `PENDING/PROCESSING/SUCCESS` 退款单幂等，不会重复扣款。
+- 线上就绪态重试：`approve`（`DAMAGE_REFUND + APPROVED + refund_type=ORIGINAL`）与 `receive`（`RETURN_GOODS + GOODS_RECEIVED + refund_type=ORIGINAL`）幂等重试时重新返回线上退款触发数据，由 `OrderRefundTriggerSpi` 以同一 `idempotentKey=refund:{returnId}:ORIGINAL` / `out_refund_no=returnNo:R` 重发；`RefundService` 对已存在的 `PENDING/PROCESSING/SUCCESS` 退款单幂等，不会重复扣款。若渠道同步/查单返回 `FAILED`（支付模块既有终态语义，不自动重试），退款单保持 `FAILED` 不重复发渠道，退货单停留就绪态供人工核对，按运维流程人工处置（不自动换号重复退款）。
 - 售后完成 `COMPLETED` 时若整单主品全部退清且无其他在途退货，订单置 `REFUNDED`（`cancel_type='AFTER_SALE_REFUND'`）；否则保留原履约状态。
 
 ## 6. 赠品欠款处置

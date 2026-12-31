@@ -153,6 +153,7 @@ stateDiagram-v2
   `UPDATE biz_order SET status = 'PICKING', version = version + 1 WHERE id = ? AND status = 'PAID_WAIT_PICK' AND version = ?` 与
   `UPDATE biz_order SET status = 'CANCELLED' ... WHERE id = ? AND status = 'PAID_WAIT_PICK'` 二者只有一方影响行数 == 1。
 - 对公已核销单（`payment_channel = OFFLINE_TRANSFER` 且 `offline_verify_status = VERIFIED`）禁止自助秒退，只能走后台售后：退款至预存款或线下人工退回。
+- Sprint 2 Task 2.2 售后说明：以上 `* --> REFUNDING` 箭头仅表达售后会阻止原履约流转；**实现以 `docs/api/return.md` §2 为准——售后期间不把订单主状态改为 `REFUNDING`（保持原履约状态，避免触发自助秒退补偿条件 (c)），仅整单主品全部退清且无在途退货时在完成事务中置 `REFUNDED` + `cancel_type='AFTER_SALE_REFUND'`**。
 
 ### 5.2 退货 / 售后单状态机
 
