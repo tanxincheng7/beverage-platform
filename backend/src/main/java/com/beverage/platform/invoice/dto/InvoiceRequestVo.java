@@ -6,6 +6,8 @@ import java.util.List;
 
 import com.beverage.platform.invoice.entity.InvoiceRequest;
 
+import tools.jackson.databind.JsonNode;
+
 /** 开票申请视图 */
 public record InvoiceRequestVo(
         Long id,
@@ -23,12 +25,14 @@ public record InvoiceRequestVo(
         Long handleBy,
         LocalDateTime handleTime,
         String remark,
-        LocalDateTime createTime) {
+        LocalDateTime createTime,
+        String redInvoiceNo,
+        JsonNode titleSnapshot) {
 
-    public static InvoiceRequestVo from(InvoiceRequest r, List<Long> orderIds) {
+    public static InvoiceRequestVo from(InvoiceRequest r, List<Long> orderIds, JsonNode titleSnapshot) {
         return new InvoiceRequestVo(r.getId(), r.getRequestNo(), r.getStoreId(), r.getUserId(), r.getTitleId(),
                 orderIds, r.getTotalAmount(), r.getInvoiceType(), r.getStatus(), r.getInvoiceNo(),
                 r.getInvoicePdfUrl(), r.getRejectReason(), r.getHandleBy(), r.getHandleTime(), r.getRemark(),
-                r.getCreateTime());
+                r.getCreateTime(), r.getRedInvoiceNo(), titleSnapshot);
     }
 }

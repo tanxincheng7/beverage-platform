@@ -16,6 +16,7 @@ import com.beverage.platform.invoice.dto.InvoiceTitleRequest;
 import com.beverage.platform.invoice.dto.InvoiceTitleVo;
 import com.beverage.platform.invoice.entity.InvoiceTitle;
 import com.beverage.platform.invoice.error.InvoiceErrorCode;
+import com.beverage.platform.invoice.mapper.InvoiceRequestMapper;
 import com.beverage.platform.invoice.mapper.InvoiceTitleMapper;
 
 /**
@@ -25,9 +26,11 @@ import com.beverage.platform.invoice.mapper.InvoiceTitleMapper;
 public class InvoiceTitleService {
 
     private final InvoiceTitleMapper titleMapper;
+    private final InvoiceRequestMapper requestMapper;
 
-    public InvoiceTitleService(InvoiceTitleMapper titleMapper) {
+    public InvoiceTitleService(InvoiceTitleMapper titleMapper, InvoiceRequestMapper requestMapper) {
         this.titleMapper = titleMapper;
+        this.requestMapper = requestMapper;
     }
 
     public List<InvoiceTitleVo> list(Long storeId) {
@@ -58,6 +61,7 @@ public class InvoiceTitleService {
     @Transactional
     public InvoiceTitleVo update(Long userId, Long storeId, Long id, InvoiceTitleRequest request) {
         InvoiceTitle existing = requireOwned(storeId, id);
+        ensureNotReferencedByActiveRequest(existing.getId(), "修改");
         InvoiceTitle t = new InvoiceTitle();
         applyAndValidate(t, request);
         LambdaUpdateWrapper<InvoiceTitle> wrapper = new LambdaUpdateWrapper<InvoiceTitle>()
@@ -83,7 +87,16 @@ public class InvoiceTitleService {
     @Transactional
     public boolean delete(Long storeId, Long id) {
         InvoiceTitle existing = requireOwned(storeId, id);
+        ensureNotReferencedByActiveRequest(existing.getId(), "删除");
         return titleMapper.deleteById(existing.getId()) == 1;
+    }
+
+    /** 存在开票中（SUBMITTED/PROCESSING）申请引用该抬头时禁止修改/删除，避免票面与申请依据不一致 */
+    private void ensureNotReferencedByActiveRequest(Long titleId, String action) {
+        if (requestMapper.countActiveByTitleId(titleId) > 0) {
+            throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID,
+                    "存在开票中申请，暂不可" + action + "抬头");
+        }
     }
 
     private InvoiceTitle requireOwned(Long storeId, Long id) {

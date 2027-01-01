@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.math.BigDecimal;
 import java.net.http.HttpResponse;
 import java.time.LocalDateTime;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -260,6 +261,87 @@ class CommissionReturnLockIntegrationTest extends ReturnIntegrationTestSupport {
         assertEquals(200, paid.statusCode(), paid.body());
         assertEquals("PAID", parse(paid.body()).path("data").path("status").asText());
         assertEquals(0, bd("9.00").compareTo(dec(
+                "SELECT total_withdrawn FROM biz_commission_account WHERE user_id = ?", PROMOTER_ID)));
+    }
+
+    /**
+     * 真实全链路（审批/完结/驳回/撤回/打款均走 HTTP 入口，不手工调用 Hook）：
+     * R1 审核通过锁回 LOCKED_CLAWBACK → R1 收货退款完结时 R2/R3 仍在途保持锁回并产生比例冲销 →
+     * 财务驳回 R2（R3 仍在途，保持锁回）→ 门店撤回 R3（无其他在途）→ EARN 收敛恢复 AVAILABLE 可正常提现打款。
+     */
+    @Test
+    void realApproveCompleteRejectAndWithdrawChainConvergesLockedClawbackToAvailable() throws Exception {
+        seedCreditBase();
+        createUser(PROMOTER_ID, PROMOTER_PHONE, "推广员", null, "PROMOTER");
+        createAdminUser();
+        String ownerToken = loginAndGetToken("13900009681");
+        String adminToken = adminToken();
+        String financeToken = financeToken();
+        String whToken = loginAndGetToken("13900009680");
+        String promoterToken = loginAndGetToken(PROMOTER_PHONE);
+
+        long orderId = createPaidOrderViaWechat(ownerToken, 5, "WECHAT_JSAPI"); // 5 箱 * 10.00 = 50.00
+        shipOrder(orderId, whToken);
+        long itemId = orderItemId(orderId, "NORMAL");
+        seedAvailableEarn(88601L, PROMOTER_ID, orderId, "100.00");
+        seedAccount(PROMOTER_ID, "100.00");
+
+        long r1 = parse(submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]", returnItemsJson(itemId, 1))
+                .body()).path("data").path("id").asLong();
+        HttpResponse<String> r1Approved = approveReturn(adminToken, r1);
+        assertEquals(200, r1Approved.statusCode(), r1Approved.body());
+        // ① 审核通过事务内立即锁回
+        assertEquals("LOCKED_CLAWBACK", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_dist_commission_ledger WHERE id = 88601", String.class));
+
+        long r2 = parse(submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]", returnItemsJson(itemId, 1))
+                .body()).path("data").path("id").asLong();
+        long r3 = parse(submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]", returnItemsJson(itemId, 1))
+                .body()).path("data").path("id").asLong();
+
+        // ③-1 R1 收货并线上退款成功完结：R2/R3 仍在途，EARN 保持 LOCKED_CLAWBACK 且产生比例冲销 100*10/50=20
+        long r1Item = jdbcTemplate.queryForObject(
+                "SELECT id FROM biz_return_item WHERE return_id = ? AND item_type = 'NORMAL' LIMIT 1",
+                Long.class, r1);
+        stubWechatRefundSuccess("RF-R2-LOCK-1", 5000, 1000);
+        HttpResponse<String> r1Received = receiveReturn(whToken, r1, Map.of(r1Item, "GOOD_STOCK"));
+        assertEquals(200, r1Received.statusCode(), r1Received.body());
+        assertEquals("COMPLETED", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_return_order WHERE id = ?", String.class, r1));
+        assertEquals("LOCKED_CLAWBACK", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_dist_commission_ledger WHERE id = 88601", String.class));
+        assertEquals(0, bd("-20.00").compareTo(dec(
+                "SELECT commission_amount FROM biz_dist_commission_ledger WHERE order_id = ? AND entry_type = 'REVERSAL'",
+                orderId)));
+        assertEquals(0, bd("80.00").compareTo(dec(
+                "SELECT available_balance FROM biz_commission_account WHERE user_id = ?", PROMOTER_ID)));
+
+        // ③-2 财务驳回 R2：R3 仍在途（PENDING），不得提前恢复
+        HttpResponse<String> r2Rejected = rejectReturn(adminToken, r2, "误提交");
+        assertEquals(200, r2Rejected.statusCode(), r2Rejected.body());
+        assertEquals("REJECTED", parse(r2Rejected.body()).path("data").path("status").asText());
+        assertEquals("LOCKED_CLAWBACK", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_dist_commission_ledger WHERE id = 88601", String.class));
+
+        // ③-3 门店撤回 R3：无其他在途退货且净余额 80>0 → EARN 收敛恢复 AVAILABLE
+        HttpResponse<String> r3Cancelled = postEmpty("/api/v1/store/returns/" + r3 + "/cancel", ownerToken);
+        assertEquals(200, r3Cancelled.statusCode(), r3Cancelled.body());
+        assertEquals("CANCELLED", parse(r3Cancelled.body()).path("data").path("status").asText());
+        assertEquals("AVAILABLE", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_dist_commission_ledger WHERE id = 88601", String.class));
+        assertEquals(0, bd("-20.00").compareTo(dec(
+                "SELECT SUM(commission_amount) FROM biz_dist_commission_ledger WHERE order_id = ? AND entry_type = 'REVERSAL'",
+                orderId)));
+
+        // 收敛后可正常提现打款（不再被历史 LOCKED_CLAWBACK 永久拦截）
+        HttpResponse<String> submit = submitWithdraw(promoterToken, "LOCK-WD-REAL-1", "80.00");
+        assertEquals(200, submit.statusCode(), submit.body());
+        long withdrawId = parse(submit.body()).path("data").path("id").asLong();
+        HttpResponse<String> paid = postJson("/api/v1/admin/dist/withdraws/" + withdrawId + "/pay",
+                "{\"payoutVoucherNo\":\"V-REAL-1\"}", financeToken);
+        assertEquals(200, paid.statusCode(), paid.body());
+        assertEquals("PAID", parse(paid.body()).path("data").path("status").asText());
+        assertEquals(0, bd("80.00").compareTo(dec(
                 "SELECT total_withdrawn FROM biz_commission_account WHERE user_id = ?", PROMOTER_ID)));
     }
 }

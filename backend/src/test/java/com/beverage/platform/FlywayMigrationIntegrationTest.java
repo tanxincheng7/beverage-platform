@@ -69,6 +69,9 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV10 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '10' AND success = 1", Integer.class);
         assertEquals(1, countV10, "flyway_schema_history 应存在成功的 V10 记录");
+        Integer countV11 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '11' AND success = 1", Integer.class);
+        assertEquals(1, countV11, "flyway_schema_history 应存在成功的 V11 记录");
     }
 
     @Test
@@ -80,6 +83,35 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
                    AND character_maximum_length = 2048 AND is_nullable = 'NO'
                 """, Integer.class);
         assertEquals(1, widened, "V10 biz_dist_relation.ancestor_path 必须为 VARCHAR(2048) NOT NULL");
+    }
+
+    @Test
+    void v11InvoiceHardeningColumnsAndUniqueKeysExist() {
+        Integer snapshotCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND column_name = 'title_snapshot' AND data_type = 'json' AND is_nullable = 'YES'
+                """, Integer.class);
+        assertEquals(1, snapshotCol, "V11 biz_invoice_request.title_snapshot JSON NULL 缺失");
+        Integer redCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND column_name = 'red_invoice_no' AND data_type = 'varchar'
+                   AND character_maximum_length = 64 AND is_nullable = 'YES'
+                """, Integer.class);
+        assertEquals(1, redCol, "V11 biz_invoice_request.red_invoice_no VARCHAR(64) NULL 缺失");
+        Integer invoiceNoUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND index_name = 'uk_invoice_no' AND column_name = 'invoice_no' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, invoiceNoUnique, "V11 biz_invoice_request.invoice_no 唯一约束缺失");
+        Integer redInvoiceNoUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND index_name = 'uk_red_invoice_no' AND column_name = 'red_invoice_no' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, redInvoiceNoUnique, "V11 biz_invoice_request.red_invoice_no 唯一约束缺失");
     }
 
     @Test

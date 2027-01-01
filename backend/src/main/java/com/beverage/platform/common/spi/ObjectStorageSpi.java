@@ -17,4 +17,10 @@ public interface ObjectStorageSpi {
 
     /** 读取对象字节；对象不存在抛 404 COMMON_404_001 */
     byte[] getObject(String key);
+
+    /**
+     * 删除对象（补偿清理孤儿文件等场景）；对象不存在视为幂等成功、不得抛错。
+     * key 仍须通过路径穿越防护校验。
+     */
+    void deleteObject(String key);
 }

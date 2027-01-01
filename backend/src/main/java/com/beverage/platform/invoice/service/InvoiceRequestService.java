@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -162,6 +163,7 @@ public class InvoiceRequestService {
         req.setUserId(userId);
         req.setStoreId(storeId);
         req.setTitleId(title.getId());
+        req.setTitleSnapshot(titleSnapshotJson(title));
         req.setOrderIds(jsonMapper.writeValueAsString(orderIds));
         req.setTotalAmount(total);
         req.setInvoiceType(invoiceType);
@@ -269,7 +271,17 @@ public class InvoiceRequestService {
         validatePdf(contentType, pdfBytes);
         String pdfKey = "invoice/" + id + "/" + UUID.randomUUID().toString().replace("-", "") + ".pdf";
         objectStorage.putObject(pdfKey, pdfBytes, "application/pdf");
-        return invoiceTxService.markIssued(id, no, pdfKey, operatorId);
+        try {
+            return invoiceTxService.markIssued(id, no, pdfKey, operatorId);
+        } catch (DuplicateKeyException e) {
+            safeDelete(pdfKey);
+            throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID,
+                    "蓝字发票号码已被使用，不得重复开票");
+        } catch (RuntimeException ex) {
+            // 落库失败（如并发退货导致 409/状态已变化）：立即清理刚上传的孤儿 PDF，删除异常仅 WARN 不覆盖原业务异常
+            safeDelete(pdfKey);
+            throw ex;
+        }
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -330,8 +342,13 @@ public class InvoiceRequestService {
                     "仅已开票（ISSUED）的申请可录入红字发票红冲");
         }
         String auditText = truncate("RED_FLUSH redInvoiceNo=" + no + " reason=" + trimmedReason, 255);
-        int affected = requestMapper.markRedFlushed(req.getId(), InvoiceRequestStatus.ISSUED.name(),
-                InvoiceRequestStatus.RED_FLUSHED.name(), auditText, operatorId, LocalDateTime.now(ZONE));
+        int affected;
+        try {
+            affected = requestMapper.markRedFlushed(req.getId(), InvoiceRequestStatus.ISSUED.name(),
+                    InvoiceRequestStatus.RED_FLUSHED.name(), no, auditText, operatorId, LocalDateTime.now(ZONE));
+        } catch (DuplicateKeyException e) {
+            throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID, "红字发票号码已被使用，不得重复红冲");
+        }
         if (affected != 1) {
             throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID);
         }
@@ -376,6 +393,29 @@ public class InvoiceRequestService {
     private static BigDecimal scale(BigDecimal value) {
         return value == null ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
                 : value.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /** 提交申请时对抬头完整信息做 JSON 快照，后续抬头修改/删除不影响已提交申请的开票依据 */
+    private String titleSnapshotJson(InvoiceTitle title) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("titleType", title.getTitleType());
+        snapshot.put("titleName", title.getTitleName());
+        snapshot.put("taxNo", title.getTaxNo());
+        snapshot.put("bankName", title.getBankName());
+        snapshot.put("bankAccount", title.getBankAccount());
+        snapshot.put("address", title.getAddress());
+        snapshot.put("phone", title.getPhone());
+        snapshot.put("email", title.getEmail());
+        return jsonMapper.writeValueAsString(snapshot);
+    }
+
+    /** 清理孤儿 PDF：删除失败仅 WARN，绝不覆盖原始业务异常 */
+    private void safeDelete(String key) {
+        try {
+            objectStorage.deleteObject(key);
+        } catch (RuntimeException e) {
+            log.warn("delete orphan invoice pdf failed key={} error={}", key, e.getMessage());
+        }
     }
 
     private static boolean isBlank(String value) {

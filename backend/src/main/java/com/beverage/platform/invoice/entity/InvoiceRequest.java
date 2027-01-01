@@ -17,11 +17,13 @@ public class InvoiceRequest {
     private Long userId;
     private Long storeId;
     private Long titleId;
+    private String titleSnapshot;
     private String orderIds;
     private BigDecimal totalAmount;
     private String invoiceType;
     private String status;
     private String invoiceNo;
+    private String redInvoiceNo;
     private String invoicePdfUrl;
     private Long handleBy;
     private LocalDateTime handleTime;
@@ -41,6 +43,8 @@ public class InvoiceRequest {
     public void setStoreId(Long storeId) { this.storeId = storeId; }
     public Long getTitleId() { return titleId; }
     public void setTitleId(Long titleId) { this.titleId = titleId; }
+    public String getTitleSnapshot() { return titleSnapshot; }
+    public void setTitleSnapshot(String titleSnapshot) { this.titleSnapshot = titleSnapshot; }
     public String getOrderIds() { return orderIds; }
     public void setOrderIds(String orderIds) { this.orderIds = orderIds; }
     public BigDecimal getTotalAmount() { return totalAmount; }
@@ -51,6 +55,8 @@ public class InvoiceRequest {
     public void setStatus(String status) { this.status = status; }
     public String getInvoiceNo() { return invoiceNo; }
     public void setInvoiceNo(String invoiceNo) { this.invoiceNo = invoiceNo; }
+    public String getRedInvoiceNo() { return redInvoiceNo; }
+    public void setRedInvoiceNo(String redInvoiceNo) { this.redInvoiceNo = redInvoiceNo; }
     public String getInvoicePdfUrl() { return invoicePdfUrl; }
     public void setInvoicePdfUrl(String invoicePdfUrl) { this.invoicePdfUrl = invoicePdfUrl; }
     public Long getHandleBy() { return handleBy; }
