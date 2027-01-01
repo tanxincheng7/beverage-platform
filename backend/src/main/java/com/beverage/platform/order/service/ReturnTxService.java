@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.beverage.platform.common.enums.GiftRefundMode;
 import com.beverage.platform.common.enums.OrderItemType;
 import com.beverage.platform.common.enums.OrderStatus;
 import com.beverage.platform.common.enums.PaymentChannel;
@@ -35,8 +36,13 @@ import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.CreditPrepayDepositCommand;
 import com.beverage.platform.common.spi.CreditReturnOffsetCommand;
 import com.beverage.platform.common.spi.CreditReturnOffsetSpi;
+import com.beverage.platform.common.spi.InvoiceOrderGuardSpi;
+import com.beverage.platform.common.spi.OrderReturnApprovedEvent;
+import com.beverage.platform.common.spi.OrderReturnApprovedHook;
 import com.beverage.platform.common.spi.OrderReturnCompletedEvent;
 import com.beverage.platform.common.spi.OrderReturnCompletedHook;
+import com.beverage.platform.common.spi.OrderReturnRejectedOrCancelledEvent;
+import com.beverage.platform.common.spi.OrderReturnRejectedOrCancelledHook;
 import com.beverage.platform.common.spi.ReturnRefundCompletedEvent;
 import com.beverage.platform.order.dto.CreateReturnRequest;
 import com.beverage.platform.order.dto.OfflineSettleRequest;
@@ -57,6 +63,7 @@ import com.beverage.platform.order.mapper.ReturnGiftDeductMapper;
 import com.beverage.platform.order.mapper.ReturnItemMapper;
 import com.beverage.platform.order.mapper.ReturnOrderMapper;
 import com.beverage.platform.order.support.ReturnJson;
+import com.beverage.platform.warehouse.facade.StockItem;
 import com.beverage.platform.warehouse.facade.WarehouseStockFacade;
 
 /**
@@ -84,6 +91,9 @@ public class ReturnTxService {
     private final WarehouseStockFacade warehouseStockFacade;
     private final ObjectProvider<CreditReturnOffsetSpi> creditReturnOffsetSpiProvider;
     private final ObjectProvider<OrderReturnCompletedHook> returnCompletedHookProvider;
+    private final ObjectProvider<OrderReturnApprovedHook> returnApprovedHookProvider;
+    private final ObjectProvider<OrderReturnRejectedOrCancelledHook> returnRejectedOrCancelledHookProvider;
+    private final ObjectProvider<InvoiceOrderGuardSpi> invoiceOrderGuardSpiProvider;
     private final JdbcTemplate jdbcTemplate;
 
     public ReturnTxService(OrderMapper orderMapper, OrderItemMapper orderItemMapper,
@@ -93,6 +103,9 @@ public class ReturnTxService {
                            ReturnCalculator returnCalculator, WarehouseStockFacade warehouseStockFacade,
                            ObjectProvider<CreditReturnOffsetSpi> creditReturnOffsetSpiProvider,
                            ObjectProvider<OrderReturnCompletedHook> returnCompletedHookProvider,
+                           ObjectProvider<OrderReturnApprovedHook> returnApprovedHookProvider,
+                           ObjectProvider<OrderReturnRejectedOrCancelledHook> returnRejectedOrCancelledHookProvider,
+                           ObjectProvider<InvoiceOrderGuardSpi> invoiceOrderGuardSpiProvider,
                            JdbcTemplate jdbcTemplate) {
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
@@ -105,6 +118,9 @@ public class ReturnTxService {
         this.warehouseStockFacade = warehouseStockFacade;
         this.creditReturnOffsetSpiProvider = creditReturnOffsetSpiProvider;
         this.returnCompletedHookProvider = returnCompletedHookProvider;
+        this.returnApprovedHookProvider = returnApprovedHookProvider;
+        this.returnRejectedOrCancelledHookProvider = returnRejectedOrCancelledHookProvider;
+        this.invoiceOrderGuardSpiProvider = invoiceOrderGuardSpiProvider;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -140,6 +156,10 @@ public class ReturnTxService {
         if (!ALLOWED_ORDER_STATUS.contains(order.getStatus())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID, "当前订单状态不允许提交售后");
         }
+        if (type == ReturnType.RETURN_GOODS && !isShippedStatus(order.getStatus())) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID, "未出库订单仅支持破损仅退款，禁止整箱退货入库");
+        }
+        ensureNoActiveInvoice(order);
         if (SettlementType.CREDIT.name().equals(order.getSettlementType())
                 && !creditBilledStatus(order.getStatus())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID,
@@ -199,6 +219,7 @@ public class ReturnTxService {
         if (affected != 1) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID);
         }
+        fireRejectedOrCancelled(order.getId(), ro.getId(), ReturnStatus.CANCELLED.name());
         return returnOrderMapper.selectById(ro.getId());
     }
 
@@ -227,6 +248,7 @@ public class ReturnTxService {
         if (affected != 1) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID);
         }
+        fireRejectedOrCancelled(order.getId(), ro.getId(), ReturnStatus.REJECTED.name());
         return returnOrderMapper.selectById(ro.getId());
     }
 
@@ -242,6 +264,7 @@ public class ReturnTxService {
             throw new BizException(ReturnErrorCode.NOT_FOUND);
         }
         ensureOrderReturnable(order);
+        ensureNoActiveInvoice(order);
         if (ReturnStatus.APPROVED.name().equals(ro.getStatus())
                 && ReturnType.DAMAGE_REFUND.name().equals(ro.getReturnType())
                 && RefundType.ORIGINAL.name().equals(ro.getRefundType())) {
@@ -271,7 +294,8 @@ public class ReturnTxService {
         returnItemMapper.deleteByReturnId(ro.getId());
         String evidenceJson = ro.getEvidenceImages();
         List<ReturnItem> newItems = insertReturnItems(ro, calc, evidenceJson);
-        persistGiftEffects(order, ro, calc);
+        boolean applyReturnGift = !ReturnType.RETURN_GOODS.name().equals(ro.getReturnType());
+        persistGiftEffects(order, ro, calc, applyReturnGift);
         for (ReturnItem item : newItems) {
             int affected = orderItemMapper.incrementRefundedQty(item.getOrderItemId(), item.getQty());
             if (affected != 1) {
@@ -286,6 +310,9 @@ public class ReturnTxService {
             throw new BizException(ReturnErrorCode.STATUS_INVALID);
         }
         ReturnOrder approved = returnOrderMapper.selectById(ro.getId());
+        OrderReturnApprovedEvent approvedEvent = new OrderReturnApprovedEvent(order.getId(), approved.getId(),
+                approved.getReturnType(), LocalDateTime.now());
+        returnApprovedHookProvider.orderedStream().forEach(hook -> hook.onReturnApproved(approvedEvent));
         if (ReturnType.DAMAGE_REFUND.name().equals(approved.getReturnType())) {
             return settleReadyInsideTx(approved, order, operatorId);
         }
@@ -310,6 +337,9 @@ public class ReturnTxService {
         }
         if (ReturnStatus.COMPLETED.name().equals(ro.getStatus())) {
             return new ReturnTxOutcome(ro.getId(), null, true);
+        }
+        if (!isShippedStatus(order.getStatus())) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID, "未出库订单禁止整箱退货入库");
         }
         ensureOrderReturnable(order);
         if (ReturnStatus.GOODS_RECEIVED.name().equals(ro.getStatus())) {
@@ -369,7 +399,28 @@ public class ReturnTxService {
             throw new BizException(ReturnErrorCode.STATUS_INVALID);
         }
         ReturnOrder received = returnOrderMapper.selectById(ro.getId());
+        if (GiftRefundMode.RETURN_GIFT.name().equals(received.getGiftRefundMode())) {
+            persistDelayedReturnGiftDeduct(order, received);
+        }
         return settleReadyInsideTx(received, order, operatorId);
+    }
+
+    /** RETURN_GOODS + RETURN_GIFT 延迟到实物确认收货时才累计 biz_return_gift_deduct.D0 */
+    private void persistDelayedReturnGiftDeduct(Order order, ReturnOrder ro) {
+        List<ReturnItem> items = returnItemMapper.selectByReturnId(ro.getId());
+        LinkedHashMap<Long, Integer> requested = new LinkedHashMap<>();
+        for (ReturnItem item : items) {
+            if (OrderItemType.NORMAL.name().equals(item.getItemType())) {
+                requested.merge(item.getOrderItemId(), item.getQty(), Integer::sum);
+            }
+        }
+        if (requested.isEmpty()) {
+            return;
+        }
+        List<OrderItem> orderItems = orderQueryService.loadItems(order.getId());
+        ReturnCalculator.Calculation calc = returnCalculator.calculate(order, orderItems, requested,
+                ro.getReturnType(), ro.getGiftRefundMode(), ro.getId());
+        persistGiftEffects(order, ro, calc, true);
     }
 
     // ---------- 对公已核销单财务结算 ----------
@@ -562,6 +613,9 @@ public class ReturnTxService {
                 }
             }
         }
+        if (isUnshippedStatus(order.getStatus())) {
+            releaseUnshippedLockedStock(order, ro, full, operatorId);
+        }
         OrderReturnCompletedEvent event = new OrderReturnCompletedEvent(order.getId(), completedRo.getId(),
                 OrderItemSupport.scale(completedRo.getGoodsRefundAmount()),
                 OrderItemSupport.scale(order.getGoodsAmount() == null
@@ -569,6 +623,105 @@ public class ReturnTxService {
                 full, now);
         returnCompletedHookProvider.orderedStream().forEach(hook -> hook.onReturnCompleted(event));
         return completedRo;
+    }
+
+    /**
+     * 未出库订单售后完结时严禁入库，改为释放锁定库存回 available：
+     * 部分退货按本次退回数量释放；全单退清（full）释放所有明细剩余锁库（含赠品）。
+     */
+    private void releaseUnshippedLockedStock(Order order, ReturnOrder ro, boolean full, Long operatorId) {
+        if (order.getWarehouseId() == null) {
+            return;
+        }
+        java.util.TreeMap<Long, Integer> merged = new java.util.TreeMap<>();
+        if (full) {
+            List<OrderItem> orderItems = orderQueryService.loadItems(order.getId());
+            Map<Long, Integer> previousCompleted = new HashMap<>();
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
+                    SELECT ri.order_item_id, SUM(ri.qty) AS qty
+                      FROM biz_return_item ri JOIN biz_return_order r ON r.id = ri.return_id
+                     WHERE r.order_id = ? AND r.deleted = 0 AND r.status = 'COMPLETED' AND r.id <> ?
+                     GROUP BY ri.order_item_id
+                    """, order.getId(), ro.getId());
+            for (Map<String, Object> row : rows) {
+                previousCompleted.put(((Number) row.get("order_item_id")).longValue(),
+                        ((Number) row.get("qty")).intValue());
+            }
+            for (OrderItem item : orderItems) {
+                int ordered = item.getQty() == null ? 0 : item.getQty();
+                int releasedBefore = previousCompleted.getOrDefault(item.getId(), 0);
+                int remaining = ordered - releasedBefore;
+                if (remaining > 0) {
+                    merged.merge(item.getSkuId(), remaining, Integer::sum);
+                }
+            }
+        } else {
+            for (ReturnItem item : returnItemMapper.selectByReturnId(ro.getId())) {
+                if (item.getQty() != null && item.getQty() > 0) {
+                    merged.merge(item.getSkuId(), item.getQty(), Integer::sum);
+                }
+            }
+        }
+        if (merged.isEmpty()) {
+            return;
+        }
+        List<StockItem> items = new ArrayList<>();
+        merged.forEach((skuId, qty) -> items.add(new StockItem(skuId, qty)));
+        warehouseStockFacade.releaseStocks(order.getWarehouseId(), items, ro.getReturnNo() + ":REL", operatorId);
+    }
+
+    private void ensureNoActiveInvoice(Order order) {
+        InvoiceOrderGuardSpi guard = invoiceOrderGuardSpiProvider.getIfAvailable();
+        if (guard != null && guard.hasActiveInvoiceRequest(order.getId())) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID,
+                    "订单存在有效开票申请，请先驳回待开票申请或线下红冲处理");
+        }
+    }
+
+    private void fireRejectedOrCancelled(Long orderId, Long returnId, String status) {
+        OrderReturnRejectedOrCancelledEvent event = new OrderReturnRejectedOrCancelledEvent(orderId, returnId,
+                status, LocalDateTime.now());
+        returnRejectedOrCancelledHookProvider.orderedStream()
+                .forEach(hook -> hook.onReturnRejectedOrCancelled(event));
+    }
+
+    private static boolean isShippedStatus(String status) {
+        return OrderStatus.SHIPPED.name().equals(status) || OrderStatus.RECEIVED.name().equals(status)
+                || OrderStatus.COMPLETED.name().equals(status);
+    }
+
+    private static boolean isUnshippedStatus(String status) {
+        return OrderStatus.PAID_WAIT_PICK.name().equals(status) || OrderStatus.PICKING.name().equals(status);
+    }
+
+    /** 后台受控重试线上售后退款：仅已审核/已收货且退款类型为 ORIGINAL 的线上订单允许，返回重新触发所需的退款数据 */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public OnlineRefundTrigger prepareRetryOnlineRefund(Long returnId) {
+        ReturnOrder snapshot = requireReturn(returnId);
+        Order order = orderMapper.selectByIdForUpdate(snapshot.getOrderId());
+        if (order == null) {
+            throw new BizException(OrderErrorCode.ORDER_NOT_FOUND);
+        }
+        ReturnOrder ro = returnOrderMapper.selectByIdForUpdate(returnId);
+        if (ro == null) {
+            throw new BizException(ReturnErrorCode.NOT_FOUND);
+        }
+        if (ReturnStatus.COMPLETED.name().equals(ro.getStatus())) {
+            return null;
+        }
+        if (!ReturnStatus.APPROVED.name().equals(ro.getStatus())
+                && !ReturnStatus.GOODS_RECEIVED.name().equals(ro.getStatus())) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID, "仅退款中/待退款的售后单允许重试退款");
+        }
+        if (!RefundType.ORIGINAL.name().equals(ro.getRefundType())) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID, "仅线上原路退款售后单支持重试退款");
+        }
+        ensureOrderReturnable(order);
+        OnlineRefundTrigger trigger = buildOnlineRetrigger(ro, order);
+        if (trigger == null) {
+            throw new BizException(ReturnErrorCode.STATUS_INVALID, "非线上支付订单或不需退款");
+        }
+        return trigger;
     }
 
     private boolean allMainReturned(Long orderId) {
@@ -650,9 +803,14 @@ public class ReturnTxService {
         return result;
     }
 
-    private void persistGiftEffects(Order order, ReturnOrder ro, ReturnCalculator.Calculation calc) {
+    private void persistGiftEffects(Order order, ReturnOrder ro, ReturnCalculator.Calculation calc,
+                                    boolean applyReturnGift) {
         for (ReturnCalculator.PlannedGiftEffect effect : calc.giftEffects()) {
             if (!effect.update()) {
+                continue;
+            }
+            if (!applyReturnGift && GiftRefundMode.RETURN_GIFT.name().equals(effect.mode())) {
+                // RETURN_GOODS + RETURN_GIFT：审核通过不更新 D0，待仓库确认收货后再累计
                 continue;
             }
             var existing = returnGiftDeductMapper.selectByOrderAndGiftLine(order.getId(), effect.giftLineId());

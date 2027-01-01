@@ -58,6 +58,16 @@ public abstract class ReturnIntegrationTestSupport extends CreditIntegrationTest
         return orderId;
     }
 
+    /** 仓库开始配货并出库（将订单推进到 SHIPPED，用于需要整箱退货的已出库场景） */
+    protected void shipOrder(long orderId, String warehouseToken) throws Exception {
+        HttpResponse<String> picking = postEmpty("/api/v1/admin/orders/" + orderId + "/start-picking",
+                warehouseToken);
+        assertEquals(200, picking.statusCode(), picking.body());
+        HttpResponse<String> shipped = postJson("/api/v1/admin/orders/" + orderId + "/ship", "{}", warehouseToken);
+        assertEquals(200, shipped.statusCode(), shipped.body());
+        assertEquals("SHIPPED", orderStatus(orderId));
+    }
+
     /** 直接落库订单夹具（用于精确金额/状态场景，不发起外部支付） */
     protected long seedReturnOrder(long orderId, String orderNo, String status, String settlementType,
                                    String payChannel, String offlineVerifyStatus, String goodsAmount,

@@ -66,7 +66,7 @@ public interface ObjectStorageSpi {
 - **后端服务器时间水印**：
   - `punch_time`、`watermarked_at` 一律取后端 `LocalDateTime.now(ZoneId.of("Asia/Shanghai"))`（忽略客户端任何时间字段）；
   - 原始图片字节经 `ObjectStorageSpi.putObject(originalKey, ...)` 落盘；同时用 Java `BufferedImage` + `Graphics2D` 在底部绘制半透明黑底白字水印：`门店名 | 业务员 | yyyy-MM-dd HH:mm:ss | gcj02坐标 | 距门店XX米`；
-  - 字体：优先从系统已安装字体中选可显示中文的字体（如 Noto Sans CJK / 文泉驿 / 微软雅黑 / SimSun 等，按 `Font.canDisplay` 判定），**不向仓库提交大字体文件**；容器无中文字体时自动回退系统逻辑字体并改用 ASCII 文本（不抛异常）；重编码 JPEG（质量 0.85），校验水印图字节非空、尺寸与原图一致、水印区域像素相对原图确实发生变化，否则报错；
+  - 字体：优先从系统已安装字体中选可显示中文的字体（如 Noto Sans CJK / 文泉驿 / 微软雅黑 / SimSun 等，按 `Font.canDisplay` 判定），**不向仓库提交大字体文件**；容器无中文字体时自动回退系统逻辑字体并改用 ASCII 文本（不抛异常）；重编码 JPEG（质量 0.85），校验水印图字节非空；解码前先用 `ImageReader` 读取真实像素，超过 60,000,000 像素直接拒绝（`400 COMMON_400_001`），大图通过 `ImageReadParam.setSourceSubsampling` 源降采样使水印图最长边 <= 2000px（因此水印图尺寸为降采样后的尺寸，不再与原图一致）；水印区域像素变化校验在内存中的降采样原图与编码前水印图之间比对（不再 `ImageIO.read` 解码输出 JPEG 字节），否则报错；
   - `photo_url` 存水印图 key，`original_photo_url` 存原图 key。
 - **同日同店防重**：幂等键 `visit:{salesmanId}:{storeId}:{punchDate}`（`punchDate` 为服务器 Asia/Shanghai 日期 `yyyy-MM-dd`）；`biz_visit_log.idempotent_key` 唯一；重复提交幂等返回既有 `VisitVo`（不重复落盘、不改状态），并发唯一键冲突同样查回既有返回。
 - 返回 `VisitVo`：`{ id, salesmanId, storeId, punchTime, lng, lat, coordinateSystem, coordinateSource, storeLng, storeLat, distanceM, thresholdM, status, abnormalReason, auditBy, auditTime, auditRemark, photoUrl, originalPhotoUrl, watermarkedAt, degradedFlag, idempotentKey, createTime }`。

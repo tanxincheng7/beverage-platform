@@ -89,7 +89,11 @@ public class RefundTriggerSpiImpl implements OrderRefundTriggerSpi {
                 RefundType.ORIGINAL.name(),
                 request.reason(),
                 request.returnId());
-        refundService.createRefundAndTrigger(command);
+        if (afterSale) {
+            refundService.triggerAfterSaleRefund(command);
+        } else {
+            refundService.createRefundAndTrigger(command);
+        }
     }
 
     private static String defaultBizType(OrderRefundRequest request) {

@@ -26,10 +26,13 @@ public class InvoiceTxService {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final InvoiceRequestMapper requestMapper;
+    private final InvoiceOrderAmountGuard orderAmountGuard;
     private final JsonMapper jsonMapper;
 
-    public InvoiceTxService(InvoiceRequestMapper requestMapper, JsonMapper jsonMapper) {
+    public InvoiceTxService(InvoiceRequestMapper requestMapper, InvoiceOrderAmountGuard orderAmountGuard,
+                            JsonMapper jsonMapper) {
         this.requestMapper = requestMapper;
+        this.orderAmountGuard = orderAmountGuard;
         this.jsonMapper = jsonMapper;
     }
 
@@ -42,6 +45,7 @@ public class InvoiceTxService {
         if (!InvoiceRequestStatus.PROCESSING.name().equals(req.getStatus())) {
             throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID);
         }
+        orderAmountGuard.ensureStillInvoiceable(req);
         int affected = requestMapper.markIssued(req.getId(), InvoiceRequestStatus.PROCESSING.name(),
                 InvoiceRequestStatus.ISSUED.name(), invoiceNo, invoicePdfKey, operatorId, LocalDateTime.now(ZONE));
         if (affected != 1) {

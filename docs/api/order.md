@@ -133,16 +133,17 @@
 - `GET /api/v1/admin/orders/{id}` — 详情（含明细，后台角色可看全部）。
 - `POST /api/v1/admin/orders/{id}/start-picking` — 仅 `PAID_WAIT_PICK`；CAS `status='PICKING', pick_time=now, pick_by=operator, version=version+1 WHERE id=? AND status='PAID_WAIT_PICK' AND version=?`；同操作人重复点击且已 `PICKING` → 幂等返回当前订单；已被他人配货/状态变化 → `409 ORDER_409_001`。
 - `POST /api/v1/admin/orders/{id}/reassign-warehouse` — 请求体 `{ "warehouseId": 7002 }`：
-  - 仅 `PAID_WAIT_PICK`（否则 `ORDER_409_001`）；目标仓须存在且未停用（`WAREHOUSE_404_001`）；目标仓与原仓相同 → `422 WAREHOUSE_422_002`；
-  - 事务内：`reassign_seq = reassign_seq + 1`，`bizNo = orderNo + ":reassign:" + reassign_seq`；调用 `WarehouseStockFacade.reassignOrderStock(原仓, 新仓, 全部明细(主品+赠品), bizNo, operator)`；成功后更新 `biz_order.warehouse_id`、`version+1`；任一步失败整体回滚（库存与 `warehouse_id` 不变，`reassign_seq` 回滚）。
+  - 仅 `PAID_WAIT_PICK`（否则 `ORDER_409_001`）；存在在途售后单（`PENDING/APPROVED/GOODS_RECEIVED`）→ `409 ORDER_409_001`；目标仓须存在且未停用（`WAREHOUSE_404_001`）；目标仓与原仓相同 → `422 WAREHOUSE_422_002`；
+  - 事务内先 `SELECT ... FOR UPDATE` 锁订单行：`reassign_seq = reassign_seq + 1`，`bizNo = orderNo + ":reassign:" + reassign_seq`；调用 `WarehouseStockFacade.reassignOrderStock(原仓, 新仓, 剩余可发明细(主品+赠品按 qty - refunded_qty 合并), bizNo, operator)`；成功后更新 `biz_order.warehouse_id`、`version+1`；任一步失败整体回滚（库存与 `warehouse_id` 不变，`reassign_seq` 回滚）。
 - `POST /api/v1/admin/orders/{id}/ship` — 请求体 `{ "logisticsNo": "...", "driverName": "...", "driverPlate": "..." }`（均可选，按配送方式校验）：
   - 仅 `PICKING`（否则 `ORDER_409_001`）；
   - `THIRD_PARTY_LOGISTICS` 必须提供 `logisticsNo`，否则 `422 ORDER_422_003`；`OWN_DELIVERY` 可填写司机/车牌；`STORE_PICKUP` 无需物流单号；
   - CAS `PICKING → SHIPPED`，`shipped_at=now`，`auto_receive_at = shipped_at + auto_receive_days`（读 `sys_config.auto_receive_days`，默认 15），写物流/司机字段；
-  - 同事务调用 `WarehouseStockFacade.deductOutStocks(warehouseId, 全部明细, orderNo, operator)`（主品+赠品）；失败整体回滚；
-  - 若 `settlement_type=CREDIT`：调用 `CreditOrderSpi.onOrderShipped(orderId, storeId, totalAmount, shippedAt)`（SPI 缺失 → `COMMON_400_003` 回滚）。
+  - 同事务调用 `WarehouseStockFacade.deductOutStocks(warehouseId, 剩余可发明细(主品+赠品按 qty - refunded_qty 合并), orderNo, operator)`（未出库已退数量不再扣减，锁定库存已由售后退款释放）；剩余可发数量为 0 且有发货仓 → `409 ORDER_409_001`；失败整体回滚；
+  - 若 `settlement_type=CREDIT`：调用 `CreditOrderSpi.onOrderShipped(orderId, storeId, totalAmount, shippedAt)`（SPI 缺失 → `COMMON_400_003` 回滚）；
+  - 佣金出库事件（`OrderShippedCommissionHook.onOrderShipped`）仅携带实际出库主品行：排除赠品行与剩余可发箱数 `<= 0` 的行，`qty = qty - refunded_qty`，`lineAmount = round(line_amount * shippedQty / qty, 2, HALF_UP)`，事件 `goodsAmount` 为实际出库主品行金额之和，并透传 `preShipReturnedMain`（出库前已完结未出库主品退货净额 = 原行金额 - 实际出库行金额）供佣金按比例追回对齐（未出库已退箱数不多计佣金）。
 - `GET /api/v1/admin/orders/{id}/delivery-slip` — 三联送货单数据（`241mm × 140mm` 模板）：仅 `PICKING`/`SHIPPED` 可打印，原子 `UPDATE biz_order SET print_count = print_count + 1 WHERE id=? AND status IN ('PICKING','SHIPPED')`（`affected==1` 否则 `ORDER_409_001`）；
-  - 响应 `data`：`DeliverySlipVo { orderId, orderNo, printCount, printedAt, storeName, receiverName, receiverPhone, receiverAddress, deliveryType, warehouseId, warehouseName, items: [DeliverySlipItemVo { itemType, skuName, spec, qty, unitPrice, lineAmount }], goodsAmount, freightAmount, giftRefAmount, totalAmount, salesmanId, driverName, driverPlate, logisticsNo, remark, shippedAt }`（赠品行 `itemType=GIFT, unitPrice="0.00", lineAmount="0.00"`）。
+  - 响应 `data`：`DeliverySlipVo { orderId, orderNo, printCount, printedAt, storeName, receiverName, receiverPhone, receiverAddress, deliveryType, warehouseId, warehouseName, items: [DeliverySlipItemVo { itemType, skuName, spec, qty, unitPrice, lineAmount }], goodsAmount, freightAmount, giftRefAmount, totalAmount, salesmanId, driverName, driverPlate, logisticsNo, remark, shippedAt }`（仅主品行按实际可发折算：`qty = qty - refunded_qty`、`lineAmount` 按比例重算；赠品行 `itemType=GIFT, unitPrice="0.00", lineAmount="0.00"` 且 `qty` 保持原发货数量，不受出库后 `RETURN_GIFT` 归还影响；头金额按展示行重算：`goodsAmount` = 展示主品行金额之和、`giftRefAmount` = 展示赠品行参考正价 `gift_ref_price × qty` 之和、`totalAmount = goodsAmount + freightAmount`，保证明细行合计与头金额一致）。
 - `POST /api/v1/admin/orders/{id}/confirm-delivery` — 请求体 `{ "deliveryProofUrl": "..." }`：仅 `OWN_DELIVERY` 且 `SHIPPED`；`deliveryProofUrl` 必填否则 `ORDER_422_003`；CAS → `RECEIVED` 写 `received_time`、`delivery_proof_url`。
 
 ## 6. 定时维护服务（供后续 `job` 调度）

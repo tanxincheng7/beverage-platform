@@ -193,10 +193,11 @@
 - 鉴权：`@SaCheckRole(value = {"SUPER_ADMIN", "SALES_MANAGER"}, mode = OR)`，其他角色 `403 AUTH_403_001`。
 - 请求体：
   ```json
-  { "fromSalesmanId": 9110, "toSalesmanId": 9111, "storeIds": [9201, 9202], "remark": "离职交接" }
+  { "fromSalesmanId": 9110, "toSalesmanId": 9111, "storeIds": [9201, 9202], "mode": "PARTIAL_STORE_TRANSFER", "remark": "离职交接" }
   ```
+  - `mode`（`HandoverMode`，可选）：`RESIGNATION`（整人离职：允许迁移组织子树并停用离职节点）或 `PARTIAL_STORE_TRANSFER`（部分门店划转：仅迁移门店归属，严禁改组织树/停用节点）；传入非空 `storeIds` 且未显式声明 `RESIGNATION` 时一律按 `PARTIAL_STORE_TRANSFER` 处理；显式 `RESIGNATION` 但仍留有未划转门店时整体回滚并抛 `422 STORE_422_001`；`PARTIAL_STORE_TRANSFER` 不执行 `dist` 离职迁移钩子（不改 `biz_dist_relation`、不停用业务员）。
   - `fromSalesmanId`、`toSalesmanId` 必填且不能相同（否则 `STORE_422_001`）；
-  - `storeIds` 省略/空数组表示交接 `fromSalesmanId` 名下**全部**门店；传值时逐店校验当前归属必须为 `fromSalesmanId`，否则整体回滚并抛 `STORE_422_001`；无可迁移门店 → `STORE_422_001`；
+  - `storeIds` 省略/空数组表示交接 `fromSalesmanId` 名下**全部**门店（无 `mode` 时归为 `RESIGNATION`）；传值时逐店校验当前归属必须为 `fromSalesmanId`，否则整体回滚并抛 `STORE_422_001`；无可迁移门店 → `STORE_422_001`；
   - 目标业务员须存在、`ENABLED` 且具备 `SALESMAN` 角色，否则 `STORE_404_002`；
   - **交接豁免跨区域校验**，但 `biz_handover_log.snapshot` 必须记录 `"regionBypass": true`；
   - 单事务内：逐店条件更新 `UPDATE biz_store SET salesman_id = toSalesmanId, bind_time = NOW(), update_by = operatorId WHERE id = ? AND salesman_id = fromSalesmanId AND deleted = 0`（每条影响行数必须 == 1，否则回滚抛 `STORE_422_001`）；写 `biz_handover_log`（`biz_type = STORE`、`from_user_id`、`to_user_id`、`operator_id`、`transfer_count`、`biz_ids`、`snapshot`）；随后按序调用全部 `HandoverDomainHook` Spring Bean 扩展点（`common.spi.HandoverDomainHook`，Sprint 2 由 `order/credit/dist` 模块实现代下单/佣金/欠单迁移，当前无实现则空列表跳过，**吞异常行为禁止**，任一钩子抛错整体回滚）。

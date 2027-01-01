@@ -103,6 +103,9 @@ public class ReturnCalculator {
                 throw new BizException(CommonErrorCode.BAD_REQUEST, "giftRefundMode 不合法");
             }
         }
+        if (type == ReturnType.DAMAGE_REFUND && giftMode == GiftRefundMode.RETURN_GIFT) {
+            throw new BizException(ReturnErrorCode.GIFT_MODE_REQUIRED, "破损仅退款只能选择 DEDUCT_REFUND，不支持 RETURN_GIFT");
+        }
         long excludeId = currentReturnId == null ? -1L : currentReturnId;
         Map<Long, OrderItem> itemsById = new HashMap<>();
         List<OrderItem> normalItems = new ArrayList<>();
@@ -227,26 +230,8 @@ public class ReturnCalculator {
                 An = OrderItemSupport.zero();
             }
             An = OrderItemSupport.scale(An);
-            BigDecimal entitled;
-            if (GiftRuleType.FULL_AMOUNT_GIFT.name().equals(rule.ruleType())) {
-                entitled = rule.thresholdAmount() != null && An.compareTo(rule.thresholdAmount()) >= 0
-                        ? E0 : OrderItemSupport.zero();
-            } else if (GiftRuleType.BUY_X_GIFT_Y.name().equals(rule.ruleType())) {
-                if (rule.thresholdQty() == null || rule.thresholdQty() < 1
-                        || rule.giftQty() == null || rule.giftQty() < 1) {
-                    entitled = E0;
-                } else {
-                    boolean stackable = rule.perTier() != null && rule.perTier() == 1;
-                    int units = stackable
-                            ? (Qn / rule.thresholdQty()) * rule.giftQty()
-                            : (Qn >= rule.thresholdQty() ? rule.giftQty() : 0);
-                    if (rule.maxGiftQty() != null && rule.maxGiftQty() > 0) {
-                        units = Math.min(units, rule.maxGiftQty());
-                    }
-                    units = Math.min(units, G0);
-                    entitled = OrderItemSupport.scale(giftPrice.multiply(BigDecimal.valueOf(units)));
-                }
-            } else {
+            BigDecimal entitled = computeEntitled(rule, Qn, An, E0, G0, giftPrice);
+            if (entitled == null) {
                 continue;
             }
             BigDecimal cumulative = OrderItemSupport.scale(E0.subtract(entitled));
@@ -256,6 +241,12 @@ public class ReturnCalculator {
             ReturnGiftDeduct existing = returnGiftDeductMapper.selectByOrderAndGiftLine(order.getId(), gift.getId());
             BigDecimal D0 = existing == null || existing.getDeductAmount() == null
                     ? OrderItemSupport.zero() : OrderItemSupport.scale(existing.getDeductAmount());
+            // RETURN_GOODS+RETURN_GIFT 审核通过待收货期间的累计扣减预占：不落 D0 表但后续退货必须按有效 D0 计算防重复扣
+            BigDecimal pendingD0 = pendingReturnGiftDeduct(order.getId(), excludeId, applicable, Q0, A0,
+                    rule, G0, giftPrice, E0);
+            if (pendingD0.compareTo(D0) > 0) {
+                D0 = pendingD0;
+            }
             BigDecimal newDeductRaw = OrderItemSupport.scale(cumulative.subtract(D0));
             if (newDeductRaw.compareTo(BigDecimal.ZERO) < 0) {
                 newDeductRaw = OrderItemSupport.zero();
@@ -317,13 +308,112 @@ public class ReturnCalculator {
                 actualRefund, totalDebt, wholeOrder, normalizedMode, plannedItems, effects, debts);
     }
 
+    /**
+     * 同一买赠规则下截至 (Qn, An) 剩余主品数量/金额时仍可保留的赠品价值。
+     * 返回 null 表示规则类型不受支持（跳过该赠品行）。
+     */
+    private BigDecimal computeEntitled(GiftRuleInfo rule, int Qn, BigDecimal An,
+                                      BigDecimal E0, int G0, BigDecimal giftPrice) {
+        if (GiftRuleType.FULL_AMOUNT_GIFT.name().equals(rule.ruleType())) {
+            return rule.thresholdAmount() != null && An.compareTo(rule.thresholdAmount()) >= 0
+                    ? E0 : OrderItemSupport.zero();
+        }
+        if (GiftRuleType.BUY_X_GIFT_Y.name().equals(rule.ruleType())) {
+            if (rule.thresholdQty() == null || rule.thresholdQty() < 1
+                    || rule.giftQty() == null || rule.giftQty() < 1) {
+                return E0;
+            }
+            boolean stackable = rule.perTier() != null && rule.perTier() == 1;
+            int units = stackable
+                    ? (Qn / rule.thresholdQty()) * rule.giftQty()
+                    : (Qn >= rule.thresholdQty() ? rule.giftQty() : 0);
+            if (rule.maxGiftQty() != null && rule.maxGiftQty() > 0) {
+                units = Math.min(units, rule.maxGiftQty());
+            }
+            units = Math.min(units, G0);
+            return OrderItemSupport.scale(giftPrice.multiply(BigDecimal.valueOf(units)));
+        }
+        return null;
+    }
+
+    /**
+     * RETURN_GOODS + RETURN_GIFT 退货审核通过但仓库未收货期间不落 biz_return_gift_deduct.D0，
+     * 这里按该退货审核时的口径（历史已通过退货 + 其自身明细，排除当前正在计算的退货）重算 cumulativeDeduct 作为预占 D0，
+     * 供同订单其他混合模式退货计算时取 max(表 D0, 预占 D0)，避免同一赠品被重复扣现/重复要求退回。
+     */
+    private BigDecimal pendingReturnGiftDeduct(Long orderId, long excludeReturnId, List<OrderItem> applicable,
+                                               int Q0, BigDecimal A0, GiftRuleInfo rule, int G0,
+                                               BigDecimal giftPrice, BigDecimal E0) {
+        List<Long> pendingIds = jdbcTemplate.queryForList("""
+                SELECT id FROM biz_return_order
+                 WHERE order_id = ? AND id <> ? AND deleted = 0 AND status = 'APPROVED'
+                   AND return_type = 'RETURN_GOODS' AND gift_refund_mode = 'RETURN_GIFT'
+                """, Long.class, orderId, excludeReturnId);
+        BigDecimal max = OrderItemSupport.zero();
+        for (Long pendingId : pendingIds) {
+            if (pendingId == null) {
+                continue;
+            }
+            Map<Long, Hist> histR = loadAggregates(orderId, pendingId, excludeReturnId, STATUS_APPROVED_HISTORY);
+            Map<Long, Hist> currR = loadReturnItems(pendingId);
+            int histQtyR = 0;
+            BigDecimal histRefundR = OrderItemSupport.zero();
+            int currQtyR = 0;
+            BigDecimal currRefundR = OrderItemSupport.zero();
+            for (OrderItem main : applicable) {
+                Hist h = histR.get(main.getId());
+                if (h != null) {
+                    histQtyR += h.qty();
+                    histRefundR = histRefundR.add(OrderItemSupport.scale(h.refund()));
+                }
+                Hist c = currR.get(main.getId());
+                if (c != null) {
+                    currQtyR += c.qty();
+                    currRefundR = currRefundR.add(OrderItemSupport.scale(c.refund()));
+                }
+            }
+            int q = Math.max(0, Q0 - histQtyR - currQtyR);
+            BigDecimal a = A0.subtract(histRefundR).subtract(currRefundR);
+            if (a.compareTo(BigDecimal.ZERO) < 0) {
+                a = OrderItemSupport.zero();
+            }
+            a = OrderItemSupport.scale(a);
+            BigDecimal entitledR = computeEntitled(rule, q, a, E0, G0, giftPrice);
+            if (entitledR == null) {
+                continue;
+            }
+            BigDecimal cumulativeR = OrderItemSupport.scale(E0.subtract(entitledR));
+            if (cumulativeR.compareTo(max) > 0) {
+                max = cumulativeR;
+            }
+        }
+        return max;
+    }
+
     private Map<Long, Hist> loadAggregates(Long orderId, long excludeReturnId, String statusInSql) {
+        return loadAggregates(orderId, excludeReturnId, -1L, statusInSql);
+    }
+
+    private Map<Long, Hist> loadAggregates(Long orderId, long excludeA, long excludeB, String statusInSql) {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT ri.order_item_id, SUM(ri.qty) AS qty, SUM(ri.refund_amount) AS refund_amount "
                         + "FROM biz_return_item ri JOIN biz_return_order r ON r.id = ri.return_id "
-                        + "WHERE r.order_id = ? AND r.id <> ? AND r.deleted = 0 AND r.status IN (" + statusInSql + ") "
+                        + "WHERE r.order_id = ? AND r.id NOT IN (?, ?) AND r.deleted = 0 "
+                        + "AND r.status IN (" + statusInSql + ") "
                         + "GROUP BY ri.order_item_id",
-                orderId, excludeReturnId);
+                orderId, excludeA, excludeB);
+        return toHistMap(rows);
+    }
+
+    private Map<Long, Hist> loadReturnItems(long returnId) {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT order_item_id, SUM(qty) AS qty, SUM(refund_amount) AS refund_amount "
+                        + "FROM biz_return_item WHERE return_id = ? GROUP BY order_item_id",
+                returnId);
+        return toHistMap(rows);
+    }
+
+    private Map<Long, Hist> toHistMap(List<Map<String, Object>> rows) {
         Map<Long, Hist> map = new HashMap<>();
         for (Map<String, Object> row : rows) {
             long itemId = ((Number) row.get("order_item_id")).longValue();

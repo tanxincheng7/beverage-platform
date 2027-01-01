@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.beverage.platform.common.enums.HandoverBizType;
+import com.beverage.platform.common.enums.HandoverMode;
 import com.beverage.platform.common.spi.HandoverContext;
 import com.beverage.platform.common.spi.HandoverDomainHook;
 import com.beverage.platform.dist.entity.CommissionAccount;
@@ -47,6 +48,10 @@ public class DistHandoverHook implements HandoverDomainHook {
     @Override
     public void onStoreHandover(HandoverContext context) {
         if (context == null || context.fromUserId() == null || context.toUserId() == null) {
+            return;
+        }
+        if (context.mode() != HandoverMode.RESIGNATION) {
+            // 部分门店划转：严禁迁移或停用离职人员组织树，也不影响其在职佣金账户
             return;
         }
         CommissionAccount account = accountMapper.selectByUserIdForUpdate(context.fromUserId());

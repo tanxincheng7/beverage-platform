@@ -43,6 +43,7 @@
 > 说明：`biz_notify_log` 同时承载支付渠道回调接收日志（`biz_type=PAYMENT/REFUND`，Task 1.5）：此类日志的 `channel` 列存 `PaymentChannel` 枚举名（`WECHAT_JSAPI`/`WECHAT_APP`/`ALIPAY_APP`），幂等键见 §4 `pay:notify:{channel}:{transactionId}` 与 `pay:notify:{channel}:refund:{outRefundNo}`；通知发送类日志仍使用上述 `NotifyChannel`。
 **NotifyStatus**（`biz_notify_log.status`）：`PENDING`、`SUCCESS`、`FAILED`
 **HandoverBizType**（`biz_handover_log.biz_type`）：`STORE`、`ASSISTED_ORDER`、`COMMISSION`、`CREDIT_DEBT`、`ALL`
+**HandoverMode**（Sprint 2 红队修复，交接请求显式模式）：`RESIGNATION`（整人离职交接，可迁移组织子树并停用离职节点）、`PARTIAL_STORE_TRANSFER`（部分门店划转，仅迁移门店归属，严禁修改组织树与人员节点状态）
 **CustomerAuditBizType**（`biz_customer_audit_log.biz_type`）：`RECLAIM_PUBLIC_SEA`（公海回收）、`STORE_AUDIT`（认证审核）、`ASSIGN_SALESMAN`（认领/后台分配归属）、`MEMBER_ADD`（新增子账号）、`MEMBER_UPDATE`（子账号禁用启用/权限位变更）
 
 ### 2.2 商品 / 价格 / 买赠
@@ -100,7 +101,7 @@
 **SettlementType**（`biz_order.settlement_type`）：`CASH`（现结）、`CREDIT`（赊销）
 **PaymentStatus**（`biz_payment_record.status`）：`WAIT_PAY`、`PAYING`、`SUCCESS`、`FAILED`、`CLOSED`、`REFUNDED`
 **PaymentBizType**（`biz_payment_record.biz_type`，V4 新增）：`ORDER`（订单支付）、`CREDIT_REPAY`（Sprint 2 赊销还款回调路由，预留）
-**RefundBizType**（`biz_refund_record.biz_type`）：`ORDER_CANCEL`、`RETURN_GOODS`、`DAMAGE_REFUND`、`FREIGHT`
+**RefundBizType**（`biz_refund_record.biz_type`）：`ORDER_CANCEL`、`RETURN_GOODS`、`DAMAGE_REFUND`、`FREIGHT`、`CREDIT_REPAY`（Sprint 2 红队修复：赊销还款重复扣款自动原路退款）
 **OfflineVerifyStatus**（`biz_payment_record.offline_verify_status` / `biz_order.offline_verify_status`）：`NOT_REQUIRED`、`WAIT_VERIFY`（待财务核销）、`VERIFIED`（已核销）、`REJECTED`
 **RefundType**（`biz_refund_record.refund_type`）：
 
@@ -149,6 +150,7 @@
 **InvoiceRequestStatus**（`biz_invoice_request.status`）：`SUBMITTED`（已提交）、`PROCESSING`（财务处理中）、`ISSUED`（已开票）、`REJECTED`（驳回）
 **InvoiceType**：`NORMAL`（电子普通发票）、`SPECIAL`（增值税专用发票）
 > **V9 增量（Sprint 2 Task 2.4，纯追加，不改 V1~V8）**：新增 `biz_store_coordinate_submit`（门店首次坐标提报审核，状态 `PENDING`/`APPROVED`/`REJECTED`）、`biz_invoice_request_order`（开票申请-订单关联，`order_id` 唯一防重复开票，`invoiced_amount DECIMAL(12,2)`）、`biz_invoice_request.reject_reason VARCHAR(255)`；`biz_visit_log` 复用 V1 既有列不新增列。详见 `docs/api/sfa.md §0` 与 `docs/api/invoice-and-export.md §0`。
+> **V10 增量（Sprint 2 红队修复，纯追加，不改 V1~V9）**：`biz_dist_relation.ancestor_path` 由 `VARCHAR(512)` 扩为 `VARCHAR(2048) NOT NULL`（不限深度组织树防路径溢出；应用层 `createNode`/`reparent` 前置校验超长抛 `422 DIST_422_003`）。`ancestor_path` 由应用层创建/迁移时显式赋值，不依赖 DDL `DEFAULT`。
 
 ### 2.7 系统配置键（`sys_config.config_key`，V1 种子值）
 
@@ -321,6 +323,7 @@
 | `DIST_409_005` | 存在待处理退货冲销，暂不可打款 |
 | `DIST_422_001` | 佣金层级超过硬上限 MAX_COMMISSION_LEVEL=2 |
 | `DIST_422_002` | 禁用自购返佣（下单人不得为佣金受益人本人） |
+| `DIST_422_003` | 组织树路径长度超过上限 2048 |
 
 #### SFA
 | 错误码 | 消息 |
@@ -351,7 +354,7 @@
 | `biz_credit_ledger` 还款核销 | `credit:repay:{repaymentId}:{billId}` | 还款冲抵某账单 |
 | `biz_credit_ledger` 人工调整 | `credit:adjust:{sourceId}` | 财务人工调整流水（sourceId 为调整单号） |
 | `biz_commission_ledger` 佣金生效 | `commission:earn:{orderId}:{level}:{userId}` | 订单支付/出库生成 1/2 级佣金 |
-| `biz_commission_ledger` 退货冲销 | `commission:reversal:{returnId}:{ledgerId}` | 退货审核通过生成负数冲销 |
+| `biz_commission_ledger` 退货冲销 | `commission:reversal:{returnId}:{ledgerId}` | 退货完结事务幂等生成负数冲销（审核通过先锁回） |
 | `biz_commission_ledger` 提现打款支出 | `commission:payout:{withdrawId}` | 财务审批打款通过，新插负数 `PAYOUT` 流水（不改写原正数 EARN 行） |
 | `biz_commission_ledger` 人工调整 | `commission:adjust:{sourceId}` | 财务调整 |
 | `biz_prepay_ledger` 入账 | `prepay:in:{bizType}:{bizId}` | 充值/对公售后退预存 |
@@ -360,7 +363,7 @@
 | `biz_payment_record` 回调处理 | `pay:notify:{channel}:{transactionId}` | 渠道回调/主动查单补偿幂等（`biz_notify_log.idempotent_key` 同格式；`channel` 为 `PaymentChannel` 枚举名） |
 | 退款回调处理（Task 1.5） | `pay:notify:{channel}:refund:{outRefundNo}` | 微信退款回调幂等（`biz_notify_log.idempotent_key`；同一商户退款单号仅入账一次） |
 | 迟到支付自动退款（Task 1.5） | `refund:late-pay:{paymentId}` | 订单已离开 `WAIT_PAY`（已取消/已由其他支付单成功支付）后线上扣款成功自动原路退款（`biz_refund_record.idempotent_key`；`out_refund_no={paymentNo}:late`；按 `payment_id` 核验上限，一支付单一次） |
-| `biz_refund_record`（退款单） | `refund:{returnId}:{refundType}` 或 `refund:{returnId}:freight` | 退货退款 / 运费退款（一退货单同类型仅一次） |
+| `biz_refund_record`（退款单） | `refund:{returnId}:{refundType}` 或 `refund:{returnId}:freight`（FAILED 受控重试派生 `refund:{returnId}:ORIGINAL:{attemptSeq}`，attemptSeq 从 2 起，`out_refund_no=returnNo+":R"+attemptSeq`，旧 FAILED 行保留审计） | 退货退款 / 运费退款（一退货单同类型仅一次，重试新尝试独立幂等键） |
 | 自助秒退 | `order:instant-refund:{orderId}` | 订单级幂等（订单状态流转为 CAS，二次防线） |
 | 赠品扣减累计 | 表内 `UNIQUE(order_id, gift_line_id)` | 替代 idempotent_key，按行累计更新 |
 | 赠品欠款 | `giftdebt:{returnId}:{giftLineId}` | 每次退货差额写入一行 |

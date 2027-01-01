@@ -89,6 +89,7 @@
   - 双策略可配（下单快照锁定当时策略，`sys_config.commission_clawback_policy` 默认 `PROPORTIONAL`）：`按退货比例扣 (PROPORTIONAL)`、`整单全扣 (FULL_ORDER)`。
   - 状态为 `WAIT_REPAYMENT` / `WAIT_AFTER_SALE`（未解锁）：直接作废（`INVALID`），不产生可提现余额。
   - **已解锁但未打款期间（`AVAILABLE` 或提现申请待审期间）发生退货**：必须在退货审核事务内对该笔佣金流水执行**原子状态锁回**（条件 `UPDATE ... SET status = 'LOCKED_CLAWBACK' WHERE id = ? AND status = 'AVAILABLE'`，影响行数校验），并同步插入 `REVERSAL` 负数冲销流水。
+    - **口径追认（Sprint 2 红队修复后确认）**：审核通过事务内先原子锁回 `LOCKED_CLAWBACK`，同时打款审批事务内强校验该用户无在途退货且无未完结 `LOCKED_CLAWBACK`（命中即 `409 DIST_409_005`）；负数 `REVERSAL` 冲销流水在退货完结事务内按审核时口径幂等落账（`idempotent_key = commission:reversal:{returnId}:{earnId}`），不再要求与锁回同一事务；退货驳回/撤回且无其他在途退货时将 `LOCKED_CLAWBACK` 恢复 `AVAILABLE`（既有冲销已覆盖全部佣金的除外）。
   - **已打款**：生成负数 `REVERSAL` 冲销流水，从未来可提现佣金中抵扣（负余额挂账，不得从用户银行卡扣回）。
   - **财务打款审批**：审批通过落库打款时，必须在**同一事务内对佣金流水/提现记录加行锁**（`SELECT ... FOR UPDATE` 或条件 `UPDATE`）复核可提现余额充足且不存在待处理退货冲销，校验通过才可流转为 `PAID`，防止“退货锁回”与“打款审批”并发导致重复支付。
 

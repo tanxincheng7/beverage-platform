@@ -90,10 +90,10 @@
 ### 3.1 线上还款支付单（payment 模块边界）
 
 - `credit` 通过 `payment.facade.CreditRepayPaymentFacade.createPayment(CreditRepayPaymentCommand)` 发起支付：
-  - `biz_payment_record.biz_type = 'CREDIT_REPAY'`；`order_id = repaymentId`；`order_no = repaymentNo`；`channel` 仅 `WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`（严禁 `CREDIT`/`OFFLINE_TRANSFER`）；`amount` 取服务端还款单金额；`idempotent_key = pay:{repaymentNo}:{channel}:{attemptNo}`（`attemptNo = 该还款单同渠道支付单计数 + 1`）；同还款单存在 `PAYING` 支付单时复用同渠道、拒绝其他渠道（`409 PAY_409_001`）。
+  - `biz_payment_record.biz_type = 'CREDIT_REPAY'`；`order_id = repaymentId`；`order_no = repaymentNo`；`channel` 仅 `WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`（严禁 `CREDIT`/`OFFLINE_TRANSFER`）；`amount` 取服务端还款单金额；`idempotent_key = pay:{repaymentNo}:{channel}:{attemptNo}`（`attemptNo = 该还款单同渠道支付单计数 + 1`）；创建支付单前必须先 `SELECT ... FOR UPDATE` 锁定 `biz_credit_repayment` 并强校验 `status == 'PENDING'`（非 `PENDING` 抛 `409 CREDIT_409_004`，防并发生成第二笔支付单）；同还款单存在 `PAYING` 支付单时复用同渠道、拒绝其他渠道（`409 PAY_409_001`）。
+- 支付成功回调/主动查单补偿均经 `PaymentNotifyTxService.settlePaymentSuccess`：`casPaid` 成功且 `biz_type=CREDIT_REPAY` 时路由 `CreditRepaymentRouter` → `CreditRepaymentSpi.onRepaymentSuccess(CreditRepaymentNotify(...))` 返回 `CreditRepaymentProcessResult`（`APPLIED` / `ALREADY_SETTLED`），**同一数据库事务**内完成还款单 `SUCCESS` 与核销；`CreditRepaymentSpi` 缺失时 fail-closed `COMMON_400_003`。
+- 回调幂等与重复扣款兜底：同一支付单重复回调由 `biz_notify_log` 唯一键与支付单 CAS 幂等；若某笔 `CREDIT_REPAY` 支付单扣款成功但还款单此前已 `SUCCESS`（`ALREADY_SETTLED`），严禁静默吞掉，必须在同一事务内幂等落 `PENDING` 自动退款单（`refund:late-pay:{paymentId}`、`out_refund_no={paymentNo}:late`、`biz_type=CREDIT_REPAY`）并在事务外触发原路退款+ERROR 告警；`PaymentRecordMapper.selectSuccessOrderPaymentsWithoutRefund` 兜底扫描同步覆盖“同 repayment_id 已有更早 SUCCESS/REFUNDED 支付单且当前 SUCCESS 支付单无退款记录”的异常重复还款单。
   - 短事务落 `PAYING` 支付单 → 事务外调用渠道网关 `createPay` → 短事务 CAS 回写 `prepay_id` / `markPayFailed`（与 `PaymentService` 同一事务边界原则，禁止事务内 HTTP）。
-- 支付成功回调/主动查单补偿均经 `PaymentNotifyTxService.settlePaymentSuccess`：`casPaid` 成功且 `biz_type=CREDIT_REPAY` 时路由 `CreditRepaymentRouter` → `CreditRepaymentSpi.onRepaymentSuccess(CreditRepaymentNotify(paymentId, paymentNo, outTradeNo, transactionId, channel, amount, bizId=repaymentId, storeId))`，**同一数据库事务**内完成还款单 `SUCCESS` 与核销；`CreditRepaymentSpi` 缺失时 fail-closed `COMMON_400_003`。
-- 回调幂等：同一支付单重复回调由 `biz_notify_log` 唯一键（`pay:notify:{channel}:{transactionId}`）与支付单 CAS 幂等；核销入口再次校验还款单 `status == SUCCESS` 直接幂等返回，不重复记账/不重复触发钩子。
 
 ## 4. 账期切账与到期日计算
 
@@ -107,10 +107,10 @@
   1. 锁账户行 `SELECT ... FOR UPDATE`；
   2. 查 `biz_credit_bill(account_id, bill_month)` 不存在则插入（`bill_no=BILL{IdWorker}`、`status=WAIT_REPAYMENT`、`overdue_flag=0`、`due_date` 如上），存在则复用；
   3. 插入 `biz_credit_bill_order(bill_id, order_id, order_no, store_id, amount, is_paid_off=0)`；若 `order_id` 已存在则幂等返回；
-  4. 更新账单 `total_amount += amount`、`unpaid_amount += amount`（条件 `status <> 'SETTLED'`）；
+  4. 更新账单 `total_amount += amount`、`unpaid_amount`（条件 `status <> 'SETTLED'`，或 `status = 'SETTLED' AND due_date >= CURDATE()`：`unpaid_amount = total_amount - paid_amount`、状态回落 `PART_PAID/WAIT_REPAYMENT`、清空 `settled_time`）；
   5. 调用 `OrderPaymentFacade.bindCreditBill(orderId, billId, billMonth)` 写 `biz_order.bill_id/bill_month`（仅 `bill_id IS NULL`，重复同值幂等）。
 - 出库记账：`biz_credit_account.frozen_amount -= amount`、`used_amount += amount`、`available_amount` 不变，条件 `WHERE id=? AND frozen_amount >= amount AND deleted=0` 校验 `affected == 1`；写 `biz_credit_ledger`（`CREDIT_SHIP_DEDUCT`，`change_amount=+amount`，`order_id=orderId`，`idempotent_key=credit:ship:{orderId}`）。
-- `onOrderShipped` 幂等：同一 `orderId` 重复调用检测到 `credit:ship:{orderId}` 账本直接返回，不重复扣减/不重复累加账单。
+- `onOrderShipped` 幂等：同一 `orderId` 重复调用检测到 `credit:ship:{orderId}` 账本直接返回，不重复扣减/不重复累加账单；当月账单若已提前 `SETTLED` 且尚未到期（`due_date >= CURDATE()`），同月后续出库单仍可追加：`total_amount += amount`，`unpaid_amount = total_amount - paid_amount`，状态回落 `PART_PAID`（`paid>0`）或 `WAIT_REPAYMENT`（`paid=0`），清空 `settled_time`，新关联行 `is_paid_off=0`，绝不动此前已结清订单的 `is_paid_off` 与已解锁佣金；已到期账单（`due_date < CURDATE()`）仍拒绝追加。
 
 ## 5. `CreditOrderSpi` 行为与错误码
 

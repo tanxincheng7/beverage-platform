@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.beverage.platform.common.enums.PaymentBizType;
 import com.beverage.platform.common.enums.PaymentChannel;
 import com.beverage.platform.common.enums.PaymentStatus;
 import com.beverage.platform.common.enums.RefundBizType;
@@ -145,7 +146,8 @@ public class RefundTxService {
         record.setOrderId(locked.getOrderId());
         record.setOrderNo(locked.getOrderNo());
         record.setStoreId(locked.getStoreId());
-        record.setBizType(RefundBizType.ORDER_CANCEL.name());
+        record.setBizType(PaymentBizType.CREDIT_REPAY.name().equals(locked.getBizType())
+                ? RefundBizType.CREDIT_REPAY.name() : RefundBizType.ORDER_CANCEL.name());
         record.setRefundType(RefundType.ORIGINAL.name());
         record.setChannel(locked.getChannel());
         record.setRefundAmount(amount);
@@ -182,9 +184,16 @@ public class RefundTxService {
         return refundRecordMapper.casFailed(refundId, truncate(errorMsg, 500)) == 1;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void recordRetryError(long refundId, String errorMsg) {
         refundRecordMapper.recordRetryError(refundId, truncate(errorMsg, 500));
+    }
+
+    public java.util.List<RefundRecord> listByReturnId(Long returnId) {
+        if (returnId == null) {
+            return java.util.List.of();
+        }
+        return refundRecordMapper.selectByReturnId(returnId);
     }
 
     private RefundRecord requireRefund(long refundId) {

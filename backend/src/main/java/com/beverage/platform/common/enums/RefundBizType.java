@@ -7,5 +7,6 @@ public enum RefundBizType {
     ORDER_CANCEL,
     RETURN_GOODS,
     DAMAGE_REFUND,
-    FREIGHT
+    FREIGHT,
+    CREDIT_REPAY
 }

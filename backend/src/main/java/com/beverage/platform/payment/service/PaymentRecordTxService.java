@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Objects;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -18,6 +19,7 @@ import com.beverage.platform.common.enums.PaymentStatus;
 import com.beverage.platform.common.enums.SettlementType;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
+import com.beverage.platform.common.spi.CreditRepaymentSpi;
 import com.beverage.platform.order.error.OrderErrorCode;
 import com.beverage.platform.order.facade.OrderPaymentFacade;
 import com.beverage.platform.order.facade.OrderPaymentSnapshot;
@@ -34,10 +36,13 @@ public class PaymentRecordTxService {
 
     private final PaymentRecordMapper paymentRecordMapper;
     private final OrderPaymentFacade orderPaymentFacade;
+    private final ObjectProvider<CreditRepaymentSpi> creditRepaymentSpiProvider;
 
-    public PaymentRecordTxService(PaymentRecordMapper paymentRecordMapper, OrderPaymentFacade orderPaymentFacade) {
+    public PaymentRecordTxService(PaymentRecordMapper paymentRecordMapper, OrderPaymentFacade orderPaymentFacade,
+                                  ObjectProvider<CreditRepaymentSpi> creditRepaymentSpiProvider) {
         this.paymentRecordMapper = paymentRecordMapper;
         this.orderPaymentFacade = orderPaymentFacade;
+        this.creditRepaymentSpiProvider = creditRepaymentSpiProvider;
     }
 
     public record PaymentAttempt(PaymentRecord record) {
@@ -115,6 +120,13 @@ public class PaymentRecordTxService {
                 || channel == PaymentChannel.OFFLINE_TRANSFER) {
             throw new BizException(PaymentErrorCode.CHANNEL_PARAM_INVALID, "还款支付参数不合法");
         }
+        BigDecimal scaled = PaymentAmounts.scale(amount);
+        // 先锁定还款单行并强制校验 status == PENDING（跨模块经 CreditRepaymentSpi），防并发生成第二笔支付单
+        CreditRepaymentSpi repaymentSpi = creditRepaymentSpiProvider.getIfAvailable();
+        if (repaymentSpi == null) {
+            throw new BizException(CommonErrorCode.UNSUPPORTED_OPERATION, "赊销还款回调路由未实现");
+        }
+        repaymentSpi.lockPendingRepaymentForPayment(repaymentId, repaymentNo, storeId, scaled, channel.name());
         PaymentRecord activeAny = paymentRecordMapper.selectActivePayingCreditRepay(repaymentId);
         if (activeAny != null) {
             if (!channel.name().equals(activeAny.getChannel())) {
@@ -122,7 +134,6 @@ public class PaymentRecordTxService {
             }
             return new PaymentAttempt(activeAny);
         }
-        BigDecimal scaled = PaymentAmounts.scale(amount);
         for (int tries = 0; tries < 3; tries++) {
             int attemptNo = paymentRecordMapper.countByOrderChannelAndBizType(repaymentId, channel.name(),
                     PaymentBizType.CREDIT_REPAY.name()) + 1;

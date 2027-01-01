@@ -196,6 +196,29 @@ class DistTreeAndLevelCapIntegrationTest extends DistIntegrationTestSupport {
         assertEquals(0, count("SELECT COUNT(*) FROM biz_dist_commission_rule WHERE level >= 3"));
     }
 
+    @Test
+    void ancestorPathLongerThan2048IsRejectedWith422InsteadOfSql500() throws Exception {
+        seedCreditBase();
+        createAdminUser();
+        String adminToken = adminToken();
+        String longPath = "/" + "x".repeat(2045) + "/";
+        assertEquals(2047, longPath.length());
+        seedRelation(7090L, 9190L, null, longPath, 1, "ACTIVE");
+        HttpResponse<String> create = postJson("/api/v1/admin/dist/relations",
+                "{\"userId\":9191,\"parentId\":7090}", adminToken);
+        assertEquals(422, create.statusCode(), create.body());
+        assertEquals("DIST_422_003", parse(create.body()).path("code").asText());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_dist_relation WHERE user_id = 9191"));
+
+        seedRelation(7091L, 9192L, null, "/", 0, "ACTIVE");
+        HttpResponse<String> reparent = postJson("/api/v1/admin/dist/relations/7091/reparent",
+                "{\"newParentId\":7090}", adminToken);
+        assertEquals(422, reparent.statusCode(), reparent.body());
+        assertEquals("DIST_422_003", parse(reparent.body()).path("code").asText());
+        assertEquals("/", relationRow(7091L).get("ancestor_path"));
+        assertEquals(null, relationRow(7091L).get("parent_id"));
+    }
+
     private long createRelation(String adminToken, long userId, Long parentId) throws Exception {
         String body = "{\"userId\":" + userId + (parentId == null ? "" : ",\"parentId\":" + parentId) + "}";
         HttpResponse<String> resp = postJson("/api/v1/admin/dist/relations", body, adminToken);

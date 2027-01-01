@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import com.beverage.platform.common.enums.PaymentBizType;
 import com.beverage.platform.common.enums.RefundBizType;
 import com.beverage.platform.common.enums.RefundType;
 import com.beverage.platform.payment.entity.PaymentRecord;
@@ -29,6 +30,8 @@ public class LatePaymentRefundTrigger {
             return;
         }
         try {
+            String bizType = PaymentBizType.CREDIT_REPAY.name().equals(payment.getBizType())
+                    ? RefundBizType.CREDIT_REPAY.name() : RefundBizType.ORDER_CANCEL.name();
             refundService.createRefundAndTrigger(new RefundCreateCommand(
                     payment.getId(),
                     payment.getOrderId(),
@@ -36,7 +39,7 @@ public class LatePaymentRefundTrigger {
                     "refund:late-pay:" + payment.getId(),
                     payment.getPaymentNo() + ":late",
                     PaymentAmounts.scale(payment.getAmount()),
-                    RefundBizType.ORDER_CANCEL.name(),
+                    bizType,
                     RefundType.ORIGINAL.name(),
                     "LATE_PAY_AUTO_REFUND"));
         } catch (RuntimeException e) {

@@ -102,4 +102,11 @@ public class AdminReturnController {
                                                   @Valid @RequestBody OfflineSettleRequest request) {
         return ApiResult.ok(returnService.offlineSettle(id, request, StpUtil.getLoginIdAsLong()));
     }
+
+    @Operation(summary = "受控重试线上售后退款（SUPER_ADMIN / FINANCE；旧 FAILED 保留并查单防双退）")
+    @SaCheckRole(value = {"SUPER_ADMIN", "FINANCE"}, mode = SaMode.OR)
+    @PostMapping("/{id}/retry-refund")
+    public ApiResult<ReturnOrderVo> retryRefund(@PathVariable Long id) {
+        return ApiResult.ok(returnService.retryRefund(id));
+    }
 }

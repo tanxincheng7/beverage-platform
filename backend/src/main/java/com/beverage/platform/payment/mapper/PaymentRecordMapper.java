@@ -65,28 +65,40 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
      */
     @Select("""
             SELECT p.* FROM biz_payment_record p
-             WHERE p.biz_type = 'ORDER' AND p.status = 'SUCCESS'
+             WHERE p.status = 'SUCCESS'
                AND p.channel IN ('WECHAT_JSAPI', 'WECHAT_APP', 'ALIPAY_APP')
                AND NOT EXISTS (SELECT 1 FROM biz_refund_record r WHERE r.payment_id = p.id)
                AND (
-                    EXISTS (SELECT 1 FROM biz_order o
-                             WHERE o.order_no = p.order_no AND o.status = 'CANCELLED' AND o.deleted = 0)
-                    OR (
-                        EXISTS (SELECT 1 FROM biz_payment_record p2
-                                 WHERE p2.order_id = p.order_id AND p2.id < p.id
-                                   AND p2.biz_type = 'ORDER' AND p2.status IN ('SUCCESS', 'REFUNDED'))
-                        AND NOT EXISTS (SELECT 1 FROM biz_order ox
-                                         WHERE ox.order_no = p.order_no AND ox.deleted = 0
-                                           AND ox.status = 'REFUNDING' AND ox.cancel_type = 'SELF_INSTANT_REFUND')
+                    (
+                        p.biz_type = 'ORDER'
+                        AND (
+                            EXISTS (SELECT 1 FROM biz_order o
+                                     WHERE o.order_no = p.order_no AND o.status = 'CANCELLED' AND o.deleted = 0)
+                            OR (
+                                EXISTS (SELECT 1 FROM biz_payment_record p2
+                                         WHERE p2.order_id = p.order_id AND p2.id < p.id
+                                           AND p2.biz_type = 'ORDER' AND p2.status IN ('SUCCESS', 'REFUNDED'))
+                                AND NOT EXISTS (SELECT 1 FROM biz_order ox
+                                                 WHERE ox.order_no = p.order_no AND ox.deleted = 0
+                                                   AND ox.status = 'REFUNDING' AND ox.cancel_type = 'SELF_INSTANT_REFUND')
+                            )
+                            OR EXISTS (SELECT 1 FROM biz_order o
+                                        WHERE o.order_no = p.order_no AND o.deleted = 0
+                                          AND o.status = 'REFUNDING'
+                                          AND o.cancel_type = 'SELF_INSTANT_REFUND'
+                                          AND o.update_time < DATE_SUB(NOW(), INTERVAL 2 MINUTE)
+                                          AND (SELECT COUNT(*) FROM biz_payment_record px
+                                                WHERE px.order_id = o.id AND px.biz_type = 'ORDER'
+                                                  AND px.status IN ('SUCCESS', 'REFUNDED')) = 1)
+                        )
                     )
-                    OR EXISTS (SELECT 1 FROM biz_order o
-                                WHERE o.order_no = p.order_no AND o.deleted = 0
-                                  AND o.status = 'REFUNDING'
-                                  AND o.cancel_type = 'SELF_INSTANT_REFUND'
-                                  AND o.update_time < DATE_SUB(NOW(), INTERVAL 2 MINUTE)
-                                  AND (SELECT COUNT(*) FROM biz_payment_record px
-                                        WHERE px.order_id = o.id AND px.biz_type = 'ORDER'
-                                          AND px.status IN ('SUCCESS', 'REFUNDED')) = 1)
+                    OR (
+                        p.biz_type = 'CREDIT_REPAY'
+                        AND EXISTS (SELECT 1 FROM biz_payment_record p2
+                                     WHERE p2.order_id = p.order_id AND p2.id < p.id
+                                       AND p2.biz_type = 'CREDIT_REPAY'
+                                       AND p2.status IN ('SUCCESS', 'REFUNDED'))
+                    )
                )
              ORDER BY p.id ASC
              LIMIT 200

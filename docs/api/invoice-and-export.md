@@ -57,11 +57,12 @@
 |---|---|---|
 | `GET` | `/api/v1/admin/invoice-requests?status=&storeId=` | 申请列表（`id DESC`） |
 | `GET` | `/api/v1/admin/invoice-requests/{id}` | 申请详情（不存在 `404 INVOICE_404_001`） |
-| `POST` | `/api/v1/admin/invoice-requests/{id}/process` | `SUBMITTED → PROCESSING`（幂等：已 `PROCESSING` 返回既有；其他状态 `409 INVOICE_409_001`） |
+| `POST` | `/api/v1/admin/invoice-requests/{id}/process` | `SUBMITTED → PROCESSING`（幂等：已 `PROCESSING` 返回既有；其他状态 `409 INVOICE_409_001`）；事务内按 `order_id` 升序 `FOR UPDATE` 锁定关联订单并重算当前净可开票额 `SUM(total_amount - refunded_amount)`，若小于申请快照金额、订单失效/全退则 `409 INVOICE_409_001`（要求财务驳回让门店重提） |
 | `POST` | `/api/v1/admin/invoice-requests/{id}/issue` | `multipart/form-data`：`invoiceNo`（必填）+ `file`（电子发票 PDF）；仅 `PROCESSING` 允许 → `ISSUED` |
 | `POST` | `/api/v1/admin/invoice-requests/{id}/reject` | 请求 `{ "reason": "..." }`（必填，空白 `400`）；仅 `SUBMITTED`/`PROCESSING` → `REJECTED`，写入 `reject_reason` 并删除 `biz_invoice_request_order` 释放订单；同时将已驳回申请 `idempotent_key` 追加 `:R{id}` 释放批量幂等键，允许同批订单重新提交 |
 
-- PDF 校验：文件非空、大小 `<= 10MB`、MIME `application/pdf`、魔数必须以 `%PDF-` 开头，否则 `400 COMMON_400_001`；经 `ObjectStorageSpi.putObject("invoice/{requestId}/{uuid}.pdf", bytes, "application/pdf")` 落盘，`invoice_pdf_url` 存对象 key；`invoice_no` 必填（空白 `400`）。
+- PDF 校验：文件非空、大小 `<= 10MB`、MIME `application/pdf`、魔数必须以 `%PDF-` 开头，否则 `400 COMMON_400_001`；经 `ObjectStorageSpi.putObject("invoice/{requestId}/{uuid}.pdf", bytes, "application/pdf")` 落盘，`invoice_pdf_url` 存对象 key；`invoice_no` 必填（空白 `400`）。`ISSUED` 落库短事务 `markIssued` 同样锁定关联订单并重算净可开票额，若净额下降/订单全退则 `409 INVOICE_409_001` 且状态保持 `PROCESSING`。
+- 反向保护：订单存在于 `SUBMITTED`/`PROCESSING`/`ISSUED` 有效开票申请时，`Order` 退货提交/审核通过均 `409 RETURN_409_001`（提示先驳回待开票申请或线下红冲处理）。
 - 状态更新全部使用条件 `UPDATE ... WHERE id=? AND status=? AND version=?` 并校验影响行数 == 1；`ISSUED`/`REJECTED` 为终态，再操作 `409 INVOICE_409_001`。
 - 财务角色非授权角色调用返回 `403 AUTH_403_001`。
 

@@ -199,6 +199,9 @@ public class CommissionAccrualService implements OrderShippedCommissionHook {
         snapshot.put("clawbackPolicy", primary.getClawbackPolicy());
         snapshot.put("priority", primary.getPriority());
         snapshot.put("components", components);
+        // 实际计佣商品基数与出库前已完结未出库退货净额：供退货按比例追回时分母/分子对齐，防额超额扣回
+        snapshot.put("commissionBaseGoodsAmount", scale(event.goodsAmount()));
+        snapshot.put("preShipReturnedMain", scale(event.preShipReturnedMain()));
         String clawbackPolicy = primary.getClawbackPolicy() != null && !primary.getClawbackPolicy().isBlank()
                 ? primary.getClawbackPolicy() : configReader.clawbackPolicy().name();
         DistCommissionLedger ledger = new DistCommissionLedger();

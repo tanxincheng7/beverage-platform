@@ -15,6 +15,7 @@ import java.util.Iterator;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
@@ -41,7 +42,8 @@ import com.beverage.platform.common.exception.CommonErrorCode;
 public class WatermarkService {
 
     private static final Logger log = LoggerFactory.getLogger(WatermarkService.class);
-    private static final int MAX_PIXELS = 40_000_000;
+    private static final int MAX_PIXELS = 60_000_000;
+    private static final int MAX_OUTPUT_SIDE = 2000;
 
     private static volatile String cachedCjkFamily;
     private static volatile boolean cjkFamilyResolved;
@@ -71,11 +73,9 @@ public class WatermarkService {
 
     public byte[] renderWatermark(byte[] originalBytes, String extension, String cjkText, String asciiText) {
         BufferedImage decoded = decodeImage(originalBytes);
-        if ((long) decoded.getWidth() * decoded.getHeight() > MAX_PIXELS) {
-            throw new BizException(CommonErrorCode.BAD_REQUEST, "图片尺寸过大");
-        }
         int orientation = "jpg".equals(extension) ? readExifOrientation(originalBytes) : 1;
         BufferedImage normalized = applyExifOrientation(decoded, orientation);
+        decoded = null;
 
         int width = normalized.getWidth();
         int height = normalized.getHeight();
@@ -125,10 +125,14 @@ public class WatermarkService {
         if (jpeg == null || jpeg.length == 0) {
             throw new BizException(CommonErrorCode.INTERNAL_ERROR, "水印图片生成失败");
         }
-        verifyWatermarked(normalized, jpeg, bandTop);
+        verifyWatermarked(normalized, output, bandTop);
         return jpeg;
     }
 
+    /**
+     * 先读取真实像素尺寸防解压炸弹（>60MP 拒绝），再通过 ImageReadParam 源降采样直接把最长边压到 <=2000px，
+     * 避免全尺寸解码导致 OOM。
+     */
     private BufferedImage decodeImage(byte[] bytes) {
         try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             if (iis == null) {
@@ -146,8 +150,15 @@ public class WatermarkService {
                 if (width <= 0 || height <= 0 || (long) width * height > MAX_PIXELS) {
                     throw new BizException(CommonErrorCode.BAD_REQUEST, "图片尺寸非法或过大");
                 }
-                BufferedImage img = reader.read(0);
-                if (img == null) {
+                int maxSide = Math.max(width, height);
+                int step = maxSide > MAX_OUTPUT_SIDE
+                        ? (int) Math.ceil(maxSide / (double) MAX_OUTPUT_SIDE) : 1;
+                ImageReadParam param = reader.getDefaultReadParam();
+                if (step > 1) {
+                    param.setSourceSubsampling(step, step, 0, 0);
+                }
+                BufferedImage img = reader.read(0, param);
+                if (img == null || img.getWidth() <= 0 || img.getHeight() <= 0) {
                     throw new BizException(CommonErrorCode.BAD_REQUEST, "无法解析图片内容");
                 }
                 return img;
@@ -181,37 +192,33 @@ public class WatermarkService {
         }
     }
 
-    private void verifyWatermarked(BufferedImage original, byte[] watermarkBytes, int bandTop) {
-        try {
-            BufferedImage after = ImageIO.read(new ByteArrayInputStream(watermarkBytes));
-            if (after == null || after.getWidth() != original.getWidth() || after.getHeight() != original.getHeight()) {
-                throw new BizException(CommonErrorCode.INTERNAL_ERROR, "水印图片尺寸校验失败");
-            }
-            int width = original.getWidth();
-            int height = original.getHeight();
-            int startY = Math.max(0, Math.min(bandTop, height - 1));
-            int stepX = Math.max(1, width / 100);
-            int stepY = Math.max(1, Math.max(1, height - startY) / 40);
-            int total = 0;
-            int changed = 0;
-            for (int y = startY; y < height; y += stepY) {
-                for (int x = 0; x < width; x += stepX) {
-                    total++;
-                    int a = original.getRGB(x, y);
-                    int b = after.getRGB(x, y);
-                    int diff = Math.abs(((a >> 16) & 0xFF) - ((b >> 16) & 0xFF))
-                            + Math.abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF))
-                            + Math.abs((a & 0xFF) - (b & 0xFF));
-                    if (diff > 25) {
-                        changed++;
-                    }
+    /** 直接对比内存小图（原归一化图 vs 已绘制水印输出图），禁止再解码全尺寸输出字节 */
+    private void verifyWatermarked(BufferedImage original, BufferedImage after, int bandTop) {
+        if (after == null || after.getWidth() != original.getWidth() || after.getHeight() != original.getHeight()) {
+            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "水印图片尺寸校验失败");
+        }
+        int width = original.getWidth();
+        int height = original.getHeight();
+        int startY = Math.max(0, Math.min(bandTop, height - 1));
+        int stepX = Math.max(1, width / 100);
+        int stepY = Math.max(1, Math.max(1, height - startY) / 40);
+        int total = 0;
+        int changed = 0;
+        for (int y = startY; y < height; y += stepY) {
+            for (int x = 0; x < width; x += stepX) {
+                total++;
+                int a = original.getRGB(x, y);
+                int b = after.getRGB(x, y);
+                int diff = Math.abs(((a >> 16) & 0xFF) - ((b >> 16) & 0xFF))
+                        + Math.abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF))
+                        + Math.abs((a & 0xFF) - (b & 0xFF));
+                if (diff > 25) {
+                    changed++;
                 }
             }
-            if (total == 0 || changed * 100 < total * 5) {
-                throw new BizException(CommonErrorCode.INTERNAL_ERROR, "水印区域相对原图像素未发生有效变化");
-            }
-        } catch (IOException e) {
-            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "水印图片校验失败");
+        }
+        if (total == 0 || changed * 100 < total * 5) {
+            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "水印区域相对原图像素未发生有效变化");
         }
     }
 

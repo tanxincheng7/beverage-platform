@@ -47,6 +47,9 @@ stateDiagram-v2
 ```
 
 - 允许提交售后的订单状态：`PAID_WAIT_PICK`、`PICKING`、`SHIPPED`、`RECEIVED`、`COMPLETED`；其余状态 `409 RETURN_409_001`。
+- **未出库订单限制**：`RETURN_GOODS` 仅允许 `SHIPPED`/`RECEIVED`/`COMPLETED`（已实际出库）订单提交，`PAID_WAIT_PICK`/`PICKING` 未出库订单提交 `RETURN_GOODS` → `409 RETURN_409_001`；未出库订单仅支持 `DAMAGE_REFUND` 等仅退款售后，且完结时**严禁调用 `returnGoodIn`/`returnScrapIn`**，必须按本次退回数量（全单退清按全部明细剩余锁库，含赠品）调用 `WarehouseStockFacade.releaseStocks` 将 `locked_qty` 释放回 `available_qty`。
+- **开票反向保护**：订单存在 `SUBMITTED`/`PROCESSING`/`ISSUED` 有效开票申请时，提交或审核通过退货均 `409 RETURN_409_001`（提示先驳回待开票申请或线下红冲处理）。
+- **在途售后拦截履约**：订单存在 `PENDING`/`APPROVED`/`GOODS_RECEIVED` 在途售后单时，`startPicking`/`ship` 均 `409 ORDER_409_001`；出库仅按明细剩余可发数量 `qty - refunded_qty` 扣减锁定库存，若剩余可发为 0 阻断出库。
 - 审核通过 / 仓库收货 / 财务结算 / 线上退款回调完成等后续状态流转入口，均在锁定订单行后重新校验订单状态仍处于上述允许集合（且排除 `CANCELLED/REFUNDING/REFUNDED`），否则 `409 RETURN_409_001`，防止订单在退货 `PENDING` 期间被取消后凭空退款/入预存。
 - 反向保护：订单存在 `PENDING/APPROVED/GOODS_RECEIVED` 在途退货，或存在 `COMPLETED` 售后单/已发生售后退款（`refunded_amount > 0`）时，`PAID_WAIT_PICK` 订单禁止门店自助取消/秒退（`OrderCancelTxProcessor` 锁订单行后校验 → `409 ORDER_409_001`，引导走后台售后处理）；仅在售后退货处于 `PENDING` 且被门店撤回（`CANCELLED`）/被驳回（`REJECTED`）、占用释放且无其他售后记录时，方可恢复自助取消。
 - 赊销订单售后范围：仅 `SHIPPED/RECEIVED/COMPLETED`（已完成出库并生成月结账单 `biz_credit_bill_order`）允许提交售后与赊销账单冲抵；`PAID_WAIT_PICK/PICKING` 未出库赊销单不允许提交售后（`409 RETURN_409_001`），应通过老板取消释放冻结额度，避免未出库先入预存又重复扣减冻结额度的双重记账。
@@ -83,7 +86,7 @@ stateDiagram-v2
 - `returnType ∈ RETURN_GOODS | DAMAGE_REFUND`；
 - `items` 仅接受原订单 `item_type='NORMAL'` 明细行，`qty >= 1` 且 `orderItemId` 必须属于该订单（不存在/赠品行/重复行 → `400 COMMON_400_001`）；
 - `DAMAGE_REFUND` 必须 `evidenceImages` 非空（否则 `422 RETURN_422_001`），且**无需退货入库**；
-- `giftRefundMode` 可选：`RETURN_GIFT` | `DEDUCT_REFUND`；当本次退货导致买赠门槛被打破且需要新增赠品扣减时必填（否则 `422 RETURN_422_002`）；非法取值 `400 COMMON_400_001`；
+- `giftRefundMode` 可选：`RETURN_GIFT` | `DEDUCT_REFUND`；`DAMAGE_REFUND` 禁止搭配 `RETURN_GIFT`（`422 RETURN_422_002`，破损仅退款只能 `DEDUCT_REFUND`）；当本次退货导致买赠门槛被打破且需要新增赠品扣减时必填（否则 `422 RETURN_422_002`）；非法取值 `400 COMMON_400_001`；`RETURN_GOODS + RETURN_GIFT` 的 `biz_return_gift_deduct.deduct_amount` 延迟到仓库确认收货（`confirmGoodsReceived`）才累计，审核通过但未收货/驳回/撤回期间不得更新 `D0`；
 - 并发防超退：事务内 `SELECT * FROM biz_order WHERE id=? AND deleted=0 FOR UPDATE` 锁订单行，在 `READ_COMMITTED` 下统计 `biz_return_item JOIN biz_return_order` 中该订单 `status IN ('PENDING','APPROVED','GOODS_RECEIVED','COMPLETED')` 的占用箱数，校验 `历史已通过/已完成箱数 + 占用箱数 + 本次申请箱数 <= 原订单明细 qty`，否则 `409 RETURN_409_002`。
 
 #### 响应 `ReturnOrderVo`
@@ -101,6 +104,7 @@ stateDiagram-v2
 | `POST` | `/api/v1/admin/returns/{id}/reject` | `SUPER_ADMIN/ADMIN` | 驳回：`{ "reason": "超出售后期" }`（`reason` 必填，空白 `400 COMMON_400_001`）→ `REJECTED` |
 | `POST` | `/api/v1/admin/returns/{id}/receive` | `SUPER_ADMIN/WAREHOUSE` | 仅 `RETURN_GOODS + APPROVED`：`{ "items": [{ "returnItemId": 1, "disposeType": "GOOD_STOCK" }, { "returnItemId": 2, "disposeType": "SCRAP_STOCK" }] }`；必须覆盖该退货单**每一条** `biz_return_item`（含退回赠品行）且 `disposeType ∈ GOOD_STOCK/SCRAP_STOCK`，否则 `400 COMMON_400_001`；逐项调用 `WarehouseStockFacade.returnGoodIn`（增加良品 `physical_qty/available_qty`）或 `returnScrapIn`（仅增加 `scrap_qty`，不污染可售库存），幂等 `bizNo = returnNo + ":" + returnItemId`（库存流水唯一键 `stock:{RETURN_GOOD_IN|RETURN_SCRAP_IN}:{bizNo}:{warehouseId}:{skuId}`）；→ `GOODS_RECEIVED`，随后进入四路退款结算 |
 | `POST` | `/api/v1/admin/returns/{id}/offline-settle` | `SUPER_ADMIN/FINANCE` | 仅 `OFFLINE_TRANSFER` 订单且状态已就绪（`DAMAGE_REFUND=APPROVED` / `RETURN_GOODS=GOODS_RECEIVED`）且 `ActualRefund > 0`：`{ "refundType": "PREPAY" \| "MANUAL_REFUND", "manualRefundVoucherNo": "BANK-20261231-001", "remark": "已网银退回" }`；`MANUAL_REFUND` 必须提供 `manualRefundVoucherNo`（否则 `400 COMMON_400_001`）；重复结算幂等返回既有 `COMPLETED` 单 |
+| `POST` | `/api/v1/admin/returns/{id}/retry-refund` | `SUPER_ADMIN/FINANCE` | 受控重试线上售后退款（旧 `FAILED` 行保留审计）：先调用渠道 `queryRefund` 查询旧失败尝试单号，若渠道实际已成功则直接收敛旧单为 `SUCCESS`（绝不再发新退款）；仅确认 `NOT_FOUND/CLOSED/ABNORMAL` 未成功后派生新尝试 `out_refund_no = returnNo + ":R" + attemptSeq`、`idempotent_key = refund:{returnId}:ORIGINAL:{attemptSeq}`（首次后续 attemptSeq 从 2 起）；累计已退上限仅统计 `PENDING/PROCESSING/SUCCESS`（排除 `FAILED/CLOSED`）；`approve`/`receive` 幂等重试同样走该派生逻辑 |
 | `GET` | `/api/v1/admin/returns/gift-debts?status=&storeId=&orderId=` | `SUPER_ADMIN/FINANCE` | 赠品欠款列表（`UNPAID/OFFSET/PAID`） |
 | `POST` | `/api/v1/admin/returns/gift-debts/{id}/settle` | `SUPER_ADMIN/FINANCE` | 手动标记：`{ "status": "PAID" \| "OFFSET", "offsetRef": "收款流水/冲抵单号", "remark": "..." }`；仅 `UNPAID` 可流转（`PAID/OFFSET`），`paid_amount=debt_amount`、记录 `offset_ref/remark/operator_id`；同状态重复幂等返回既有记录，其他状态 `409 RETURN_409_001` |
 
@@ -150,7 +154,7 @@ FreightRefund = (wholeOrder AND 该订单历史退货从未退过运费(freight_
 - `NewDeductRaw = max(0, CumulativeDeduct_n - D0)`（本次新增应扣，保证同一赠品不重复扣）；
 - 若 `NewDeductRaw > 0` 且 `giftRefundMode` 为空 → `422 RETURN_422_002`；
 - 按 `giftRefundMode` 处理：
-  - `RETURN_GIFT`：`CashDeduct = 0.00`；自动生成退回赠品行 `qty = min(ceil(NewDeductRaw / giftRefPrice), 剩余未退赠品箱数)`（`refund_amount=0.00`、`refund_deduct_type='GIFT_RETURNED'`），仓库收货时必须选择 `GOOD_STOCK`/`SCRAP_STOCK` 入仓；仍更新 `biz_return_gift_deduct.deduct_amount = CumulativeDeduct_n, last_mode='RETURN_GIFT'`；
+  - `RETURN_GIFT`：`CashDeduct = 0.00`；自动生成退回赠品行 `qty = min(ceil(NewDeductRaw / giftRefPrice), 剩余未退赠品箱数)`（`refund_amount=0.00`、`refund_deduct_type='GIFT_RETURNED'`），仓库收货时必须选择 `GOOD_STOCK`/`SCRAP_STOCK` 入仓；`RETURN_GOODS` 场景下仅在仓库确认收货后才更新 `biz_return_gift_deduct.deduct_amount = CumulativeDeduct_n, last_mode='RETURN_GIFT'`（审核通过未收货前不更新）；
   - `DEDUCT_REFUND`：`CashDeduct = NewDeductRaw`；更新 `biz_return_gift_deduct.deduct_amount = CumulativeDeduct_n, last_mode='DEDUCT_REFUND'`；
   - 未选模式且 `NewDeductRaw == 0`：`CashDeduct = 0`。
 - 汇总：
@@ -180,7 +184,7 @@ FreightRefund = (wholeOrder AND 该订单历史退货从未退过运费(freight_
 
 - 订单 `refunded_amount` 原子上限：`UPDATE biz_order SET refunded_amount = refunded_amount + #{amount}, version = version + 1 WHERE id = #{id} AND deleted = 0 AND refunded_amount + #{amount} <= paid_amount`，影响行数必须 `== 1`，否则 `409 RETURN_409_002`。线上路由在就绪事务内预占，其他路由在完成事务内累加。
 - 部分退款不得把订单状态改为 `REFUNDED`；`PaymentNotifyTxService.settleRefundSuccess` 仅在 `refund.returnId IS NULL AND order.status='REFUNDING'` 时调用 `markRefundCompleted`（整单自助秒退），售后退货退款（`returnId != null`，`biz_type IS RETURN_GOODS/DAMAGE_REFUND`）只调用 `ReturnRefundCompletedHook`。
-- 线上就绪态重试：`approve`（`DAMAGE_REFUND + APPROVED + refund_type=ORIGINAL`）与 `receive`（`RETURN_GOODS + GOODS_RECEIVED + refund_type=ORIGINAL`）幂等重试时重新返回线上退款触发数据，由 `OrderRefundTriggerSpi` 以同一 `idempotentKey=refund:{returnId}:ORIGINAL` / `out_refund_no=returnNo:R` 重发；`RefundService` 对已存在的 `PENDING/PROCESSING/SUCCESS` 退款单幂等，不会重复扣款。若渠道同步/查单返回 `FAILED`（支付模块既有终态语义，不自动重试），退款单保持 `FAILED` 不重复发渠道，退货单停留就绪态供人工核对，按运维流程人工处置（不自动换号重复退款）。
+- 线上就绪态重试：`approve`（`DAMAGE_REFUND + APPROVED + refund_type=ORIGINAL`）与 `receive`（`RETURN_GOODS + GOODS_RECEIVED + refund_type=ORIGINAL`）幂等重试时重新返回线上退款触发数据；`RefundService.triggerAfterSaleRefund` 对已存在 `SUCCESS` 退款直接返回，对 `PENDING/PROCESSING` 沿原尝试幂等推进；若旧尝试为 `FAILED/CLOSED`，先调用渠道 `queryRefund` 查询旧 `out_refund_no`，渠道实际 `SUCCESS` 则直接收敛旧单为 `SUCCESS`（绝不重复退款），`PROCESSING` 则标记处理中等补偿，仅确认 `NOT_FOUND/CLOSED/ABNORMAL` 才派生新尝试 `out_refund_no=returnNo+":R"+attemptSeq`、`idempotent_key=refund:{returnId}:ORIGINAL:{attemptSeq}` 并保留旧 `FAILED` 行审计；亦可通过后台 `POST /api/v1/admin/returns/{id}/retry-refund` 受控重试。
 - 售后完成 `COMPLETED` 时若整单主品全部退清且无其他在途退货，订单置 `REFUNDED`（`cancel_type='AFTER_SALE_REFUND'`）；否则保留原履约状态。
 
 ## 6. 赠品欠款处置

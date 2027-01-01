@@ -48,7 +48,9 @@ class ReturnGiftDifferentialIntegrationTest extends ReturnIntegrationTestSupport
         String ownerToken = loginAndGetToken("13900009681");
         String adminToken = adminToken();
         String financeToken = financeToken();
+        String whToken = loginAndGetToken("13900009680");
         long orderId = createOfflineVerifiedOrder(ownerToken, financeToken, SKU, 20);
+        shipOrder(orderId, whToken);
         assertEquals(1, count("SELECT COUNT(*) FROM biz_order_item WHERE order_id = ? AND item_type = 'GIFT'",
                 orderId));
         assertEquals(0, bd("10.00").compareTo(dec("SELECT gift_ref_amount FROM biz_order WHERE id = ?", orderId)));
@@ -85,6 +87,7 @@ class ReturnGiftDifferentialIntegrationTest extends ReturnIntegrationTestSupport
         String whToken = loginAndGetToken("13900009680");
         String financeToken = financeToken();
         long orderId = createOfflineVerifiedOrder(ownerToken, financeToken, SKU, 10);
+        shipOrder(orderId, whToken);
         long mainItemId = orderItemId(orderId, "NORMAL");
         long giftItemId = orderItemId(orderId, "GIFT");
 
@@ -113,12 +116,9 @@ class ReturnGiftDifferentialIntegrationTest extends ReturnIntegrationTestSupport
         HttpResponse<String> approved = approveReturn(adminToken, returnId);
         assertEquals(200, approved.statusCode(), approved.body());
         assertEquals("APPROVED", parse(approved.body()).path("data").path("status").asText());
-        assertEquals(0, bd("20.00").compareTo(dec(
-                "SELECT deduct_amount FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
-                orderId, giftItemId)));
-        assertEquals("RETURN_GIFT", jdbcTemplate.queryForObject(
-                "SELECT last_mode FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
-                String.class, orderId, giftItemId));
+        // RETURN_GOODS + RETURN_GIFT：审核通过但尚未实物收货，不得提前累计 D0
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
+                orderId, giftItemId));
         assertEquals(0, count("SELECT COUNT(*) FROM biz_return_gift_debt WHERE order_id = ?", orderId));
 
         Map<String, Long> ids = itemIdsByType(parse(approved.body()).path("data"));
@@ -126,10 +126,17 @@ class ReturnGiftDifferentialIntegrationTest extends ReturnIntegrationTestSupport
                 Map.of(ids.get("NORMAL"), "GOOD_STOCK", ids.get("GIFT"), "SCRAP_STOCK"));
         assertEquals(200, received.statusCode(), received.body());
         assertEquals("GOODS_RECEIVED", parse(received.body()).path("data").path("status").asText());
-        // 良品入库：physical/available +1；报损隔离：仅 scrap_qty +1，不污染可售库存
-        assertEquals(101, intField(stockRow(WH_DEFAULT, SKU), "physical_qty"));
+        // 实物确认收货后才累计 D0=20.00 并记录 RETURN_GIFT
+        assertEquals(0, bd("20.00").compareTo(dec(
+                "SELECT deduct_amount FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
+                orderId, giftItemId)));
+        assertEquals("RETURN_GIFT", jdbcTemplate.queryForObject(
+                "SELECT last_mode FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
+                String.class, orderId, giftItemId));
+        // 良品入库：出库后 physical=90，入库 +1；报损隔离：仅 scrap_qty +1，不污染可售库存
+        assertEquals(91, intField(stockRow(WH_DEFAULT, SKU), "physical_qty"));
         assertEquals(91, intField(stockRow(WH_DEFAULT, SKU), "available_qty"));
-        assertEquals(100, intField(stockRow(WH_DEFAULT, GIFT_SKU), "physical_qty"));
+        assertEquals(99, intField(stockRow(WH_DEFAULT, GIFT_SKU), "physical_qty"));
         assertEquals(99, intField(stockRow(WH_DEFAULT, GIFT_SKU), "available_qty"));
         assertEquals(1, intField(stockRow(WH_DEFAULT, GIFT_SKU), "scrap_qty"));
         assertEquals(1, count("SELECT COUNT(*) FROM biz_stock_log WHERE log_type = 'RETURN_GOOD_IN' AND biz_id IS NULL "
@@ -164,7 +171,9 @@ class ReturnGiftDifferentialIntegrationTest extends ReturnIntegrationTestSupport
         String ownerToken = loginAndGetToken("13900009681");
         String adminToken = adminToken();
         String financeToken = financeToken();
+        String whToken = loginAndGetToken("13900009680");
         long orderId = createOfflineVerifiedOrder(ownerToken, financeToken, SKU, 10);
+        shipOrder(orderId, whToken);
         long mainItemId = orderItemId(orderId, "NORMAL");
         long giftItemId = orderItemId(orderId, "GIFT");
 
@@ -237,6 +246,78 @@ class ReturnGiftDifferentialIntegrationTest extends ReturnIntegrationTestSupport
                 "{\"status\":\"PAID\"}", financeToken);
         assertEquals(409, conflict.statusCode(), conflict.body());
         assertEquals("RETURN_409_001", parse(conflict.body()).path("code").asText());
+    }
+
+    @Test
+    void pendingReturnGiftReservesGiftDeductAgainstMixedModeReturnWindow() throws Exception {
+        seedCreditBase();
+        createAdminUser();
+        seedGiftStock(GIFT_SKU, "20.00");
+        seedPromoRule(9486L, "BUY_X_GIFT_Y", SKU, GIFT_SKU, 10, null, 1, 0, null);
+        String ownerToken = loginAndGetToken("13900009681");
+        String adminToken = adminToken();
+        String whToken = loginAndGetToken("13900009680");
+        String financeToken = financeToken();
+        long orderId = createOfflineVerifiedOrder(ownerToken, financeToken, SKU, 10);
+        shipOrder(orderId, whToken);
+        long mainItemId = orderItemId(orderId, "NORMAL");
+        long giftItemId = orderItemId(orderId, "GIFT");
+
+        // R1：RETURN_GOODS + RETURN_GIFT 退 4 箱主品，审核通过但仓库未收货（D0 不落表，由审批状态实时重算预占）
+        HttpResponse<String> r1 = submitReturn(ownerToken, orderId, "RETURN_GOODS", "RETURN_GIFT", "[]",
+                returnItemsJson(mainItemId, 4));
+        assertEquals(200, r1.statusCode(), r1.body());
+        long r1Id = parse(r1.body()).path("data").path("id").asLong();
+        HttpResponse<String> r1Approved = approveReturn(adminToken, r1Id);
+        assertEquals(200, r1Approved.statusCode(), r1Approved.body());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
+                orderId, giftItemId), "未收货不得落 D0");
+
+        // R2：同订单混合模式 DEDUCT_REFUND 再退 1 箱（R1 仍未收货）→ 有效 D0 已预占 20.00，不得重复扣现/写欠款
+        HttpResponse<String> r2 = submitReturn(ownerToken, orderId, "RETURN_GOODS", "DEDUCT_REFUND", "[]",
+                returnItemsJson(mainItemId, 1));
+        assertEquals(200, r2.statusCode(), r2.body());
+        JsonNode r2Data = parse(r2.body()).path("data");
+        assertEquals(0, bd("0.00").compareTo(bd(r2Data.path("giftDeductAmount").asText())));
+        assertEquals(0, bd("10.00").compareTo(bd(r2Data.path("actualRefundAmount").asText())));
+        assertEquals(0, bd("0.00").compareTo(bd(r2Data.path("giftDebtAmount").asText())));
+        long r2Id = r2Data.path("id").asLong();
+        HttpResponse<String> r2Approved = approveReturn(adminToken, r2Id);
+        assertEquals(200, r2Approved.statusCode(), r2Approved.body());
+        assertEquals(0, bd("0.00").compareTo(bd(parse(r2Approved.body()).path("data")
+                .path("giftDeductAmount").asText())));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_gift_debt WHERE order_id = ?", orderId));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
+                orderId, giftItemId));
+
+        // R1 确认收货：此时才落 D0=20.00，且无二次现金扣减
+        Map<String, Long> r1Items = itemIdsByType(parse(r1Approved.body()).path("data"));
+        HttpResponse<String> r1Received = receiveReturn(whToken, r1Id,
+                Map.of(r1Items.get("NORMAL"), "GOOD_STOCK", r1Items.get("GIFT"), "SCRAP_STOCK"));
+        assertEquals(200, r1Received.statusCode(), r1Received.body());
+        assertEquals(0, bd("20.00").compareTo(dec(
+                "SELECT deduct_amount FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
+                orderId, giftItemId)));
+        assertEquals("RETURN_GIFT", jdbcTemplate.queryForObject(
+                "SELECT last_mode FROM biz_return_gift_deduct WHERE order_id = ? AND gift_line_id = ?",
+                String.class, orderId, giftItemId));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_gift_debt WHERE order_id = ?", orderId));
+    }
+
+    @Test
+    void damageRefundWithReturnGiftModeIsRejected422() throws Exception {
+        seedCreditBase();
+        seedGiftStock(GIFT_SKU, "20.00");
+        seedPromoRule(9485L, "BUY_X_GIFT_Y", SKU, GIFT_SKU, 10, null, 1, 0, null);
+        String ownerToken = loginAndGetToken("13900009681");
+        long orderId = createPaidOrderViaWechat(ownerToken, 10, "WECHAT_JSAPI");
+        long mainItemId = orderItemId(orderId, "NORMAL");
+
+        HttpResponse<String> resp = submitReturn(ownerToken, orderId, "DAMAGE_REFUND", "RETURN_GIFT",
+                evidenceJson("https://example.com/damage-return-gift.jpg"), returnItemsJson(mainItemId, 1));
+        assertEquals(422, resp.statusCode(), resp.body());
+        assertEquals("RETURN_422_002", parse(resp.body()).path("code").asText());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_order WHERE order_id = ?", orderId));
     }
 
     @Test

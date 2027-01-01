@@ -46,13 +46,24 @@ public interface CreditBillMapper extends BaseMapper<CreditBill> {
     @Select("SELECT * FROM biz_credit_bill WHERE id = #{id} AND deleted = 0")
     CreditBill selectActiveById(@Param("id") Long id);
 
+    /**
+     * 当月尚未到期（due_date >= CURDATE()）已 SETTLED 账单允许追加新出库赊销单：
+     * total += amount，unpaid 重算为 total - paid，状态回落 PART_PAID（paid>0）或 WAIT_REPAYMENT（paid=0），清空 settled_time。
+     * MySQL 单表 UPDATE 赋值按从左到右求值：total_amount 先更新，unpaid 使用新 total_amount；settled_time/status 在 status 变更前求值。
+     */
     @Update("""
             UPDATE biz_credit_bill
                SET total_amount = total_amount + #{amount},
-                   unpaid_amount = unpaid_amount + #{amount},
-                   status = CASE WHEN paid_amount > 0 THEN 'PART_PAID' ELSE 'WAIT_REPAYMENT' END,
+                   unpaid_amount = CASE WHEN status = 'SETTLED'
+                                        THEN total_amount - paid_amount
+                                        ELSE unpaid_amount + #{amount} END,
+                   settled_time = CASE WHEN status = 'SETTLED' THEN NULL ELSE settled_time END,
+                   status = CASE WHEN status = 'SETTLED'
+                                 THEN (CASE WHEN paid_amount > 0 THEN 'PART_PAID' ELSE 'WAIT_REPAYMENT' END)
+                                 ELSE status END,
                    update_time = NOW(), version = version + 1
-             WHERE id = #{billId} AND deleted = 0 AND status <> 'SETTLED'
+             WHERE id = #{billId} AND deleted = 0
+               AND (status <> 'SETTLED' OR (status = 'SETTLED' AND due_date >= CURDATE()))
             """)
     int addShippedOrderAmount(@Param("billId") Long billId, @Param("amount") BigDecimal amount);
 

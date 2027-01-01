@@ -8,6 +8,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import com.beverage.platform.common.context.StoreContext;
+import com.beverage.platform.common.exception.BizException;
+import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.OrderRefundRequest;
 import com.beverage.platform.common.spi.OrderRefundTriggerSpi;
 import com.beverage.platform.common.spi.StoreContextProvider;
@@ -92,6 +94,15 @@ public class ReturnService {
         return returnQueryService.detail(id);
     }
 
+    /** 后台受控重试线上售后退款（仅 SUPER_ADMIN/FINANCE）：旧 FAILED 记录保留，由 payment 查单确认未退成功后派生新尝试 */
+    public ReturnOrderVo retryRefund(Long id) {
+        ReturnTxService.OnlineRefundTrigger trigger = returnTxService.prepareRetryOnlineRefund(id);
+        if (trigger != null) {
+            triggerOnlineOrThrow(trigger);
+        }
+        return returnQueryService.detail(id);
+    }
+
     public ReturnOrderVo offlineSettle(Long id, OfflineSettleRequest request, Long operatorId) {
         returnTxService.offlineSettle(id, request, operatorId);
         return returnQueryService.detail(id);
@@ -109,24 +120,28 @@ public class ReturnService {
         if (outcome == null || outcome.onlineRefundTrigger() == null) {
             return;
         }
-        ReturnTxService.OnlineRefundTrigger t = outcome.onlineRefundTrigger();
+        try {
+            triggerOnlineOrThrow(outcome.onlineRefundTrigger());
+        } catch (RuntimeException e) {
+            // 触发失败：退货单保持就绪待退款（payment PENDING 退款单由补偿任务重试），绝不回滚业务已确认结果
+            log.error("after-sale refund trigger failed returnId={} error={}", outcome.onlineRefundTrigger().returnId(),
+                    e.getMessage(), e);
+        }
+    }
+
+    private void triggerOnlineOrThrow(ReturnTxService.OnlineRefundTrigger t) {
         OrderRefundTriggerSpi spi = refundSpiProvider.getIfAvailable();
         if (spi == null) {
             log.error("OrderRefundTriggerSpi unavailable, after-sale refund pending returnId={}", t.returnId());
-            return;
+            throw new BizException(CommonErrorCode.UNSUPPORTED_OPERATION, "退款通道未实现");
         }
-        try {
-            Long paymentId = spi.resolvePaidPaymentId(t.orderId(), t.payChannel());
-            if (paymentId == null) {
-                log.error("after-sale refund payment resolve returned null returnId={}", t.returnId());
-                return;
-            }
-            spi.triggerRefund(new OrderRefundRequest(t.orderId(), t.orderNo(), t.returnNo() + ":R", t.amount(),
-                    t.payChannel(), t.reason(), paymentId, t.returnId(), t.bizType(),
-                    "refund:" + t.returnId() + ":ORIGINAL"));
-        } catch (RuntimeException e) {
-            // 触发失败：退货单保持就绪待退款（payment PENDING 退款单由补偿任务重试），绝不回滚业务已确认结果
-            log.error("after-sale refund trigger failed returnId={} error={}", t.returnId(), e.getMessage(), e);
+        Long paymentId = spi.resolvePaidPaymentId(t.orderId(), t.payChannel());
+        if (paymentId == null) {
+            log.error("after-sale refund payment resolve returned null returnId={}", t.returnId());
+            throw new BizException(CommonErrorCode.CONFLICT, "未找到可退款的原支付单");
         }
+        spi.triggerRefund(new OrderRefundRequest(t.orderId(), t.orderNo(), t.returnNo() + ":R", t.amount(),
+                t.payChannel(), t.reason(), paymentId, t.returnId(), t.bizType(),
+                "refund:" + t.returnId() + ":ORIGINAL"));
     }
 }

@@ -25,6 +25,7 @@ public class DistTreeService {
 
     private static final Set<String> NODE_TYPES = Set.of(DistConstants.NODE_TYPE_USER,
             DistConstants.NODE_TYPE_INTERNAL, DistConstants.NODE_TYPE_PROMOTER, DistConstants.NODE_TYPE_STORE);
+    private static final int MAX_ANCESTOR_PATH_LENGTH = 2048;
 
     private final DistRelationMapper relationMapper;
     private final DistTreeExecutor treeExecutor;
@@ -66,7 +67,9 @@ public class DistTreeService {
                 node.setDepth(0);
             } else {
                 node.setParentId(parent.getId());
-                node.setAncestorPath(parent.getAncestorPath() + parent.getId() + "/");
+                String path = parent.getAncestorPath() + parent.getId() + "/";
+                validateAncestorPathLength(path);
+                node.setAncestorPath(path);
                 node.setDepth(parent.getDepth() + 1);
             }
             node.setNodeType(type);
@@ -96,10 +99,28 @@ public class DistTreeService {
                 if (createsCycle(moved, newParent)) {
                     throw new BizException(DistErrorCode.TREE_CYCLE);
                 }
+                String newMovedPath = newParent.getAncestorPath() + newParent.getId() + "/";
+                validateAncestorPathLength(newMovedPath);
+                String oldFullPath = moved.getAncestorPath() + moved.getId() + "/";
+                String newFullPath = newMovedPath + moved.getId() + "/";
+                int maxDescendantSuffix = jdbcTemplate.queryForObject("""
+                        SELECT COALESCE(MAX(CHAR_LENGTH(ancestor_path) - CHAR_LENGTH(?)), 0)
+                          FROM biz_dist_relation
+                         WHERE ancestor_path LIKE CONCAT(?, '%')
+                        """, Integer.class, oldFullPath, oldFullPath);
+                if (newFullPath.length() + maxDescendantSuffix > MAX_ANCESTOR_PATH_LENGTH) {
+                    throw new BizException(DistErrorCode.RELATION_PATH_TOO_LONG);
+                }
             }
             moveInternal(moved, newParent, operatorId);
             return relationMapper.selectByRelationId(nodeId);
         });
+    }
+
+    private static void validateAncestorPathLength(String path) {
+        if (path == null || path.length() > MAX_ANCESTOR_PATH_LENGTH) {
+            throw new BizException(DistErrorCode.RELATION_PATH_TOO_LONG);
+        }
     }
 
     public List<DistRelation> listAll() {
@@ -145,6 +166,17 @@ public class DistTreeService {
             String oldFullPath = from.getAncestorPath() + from.getId() + "/";
             if (createsCycle(from, to)) {
                 throw new BizException(DistErrorCode.TREE_CYCLE, "接收业务员位于离职业务员组织子树内，禁止迁移");
+            }
+            String newMovedPath = to.getAncestorPath() + to.getId() + "/";
+            String newFullPath = newMovedPath + from.getId() + "/";
+            int maxDescendantSuffix = jdbcTemplate.queryForObject("""
+                    SELECT COALESCE(MAX(CHAR_LENGTH(ancestor_path) - CHAR_LENGTH(?)), 0)
+                      FROM biz_dist_relation
+                     WHERE ancestor_path LIKE CONCAT(?, '%')
+                    """, Integer.class, oldFullPath, oldFullPath);
+            if (newMovedPath.length() > MAX_ANCESTOR_PATH_LENGTH
+                    || newFullPath.length() + maxDescendantSuffix > MAX_ANCESTOR_PATH_LENGTH) {
+                throw new BizException(DistErrorCode.RELATION_PATH_TOO_LONG);
             }
             List<Long> movedIds = relationMapper.selectSubtreeIdsForUpdate(from.getId(), oldFullPath);
             if (!to.getId().equals(from.getParentId())) {
