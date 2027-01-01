@@ -49,4 +49,16 @@ public interface InvoiceRequestMapper extends BaseMapper<InvoiceRequest> {
     int markRejected(@Param("id") Long id, @Param("expectedStatus") String expectedStatus,
                      @Param("newStatus") String newStatus, @Param("reason") String reason,
                      @Param("operatorId") Long operatorId, @Param("now") LocalDateTime now);
+
+    /** 财务录入红字发票红冲（ISSUED -> RED_FLUSHED）：reject_reason 存结构化红冲审计文本并释放批量幂等键 */
+    @Update("""
+            UPDATE biz_invoice_request
+               SET status = #{newStatus}, reject_reason = #{auditText},
+                   idempotent_key = CONCAT(idempotent_key, ':RED', id),
+                   handle_by = #{operatorId}, handle_time = #{now}, update_time = NOW()
+             WHERE id = #{id} AND status = #{expectedStatus}
+            """)
+    int markRedFlushed(@Param("id") Long id, @Param("expectedStatus") String expectedStatus,
+                       @Param("newStatus") String newStatus, @Param("auditText") String auditText,
+                       @Param("operatorId") Long operatorId, @Param("now") LocalDateTime now);
 }

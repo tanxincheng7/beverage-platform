@@ -674,7 +674,7 @@ public class ReturnTxService {
         InvoiceOrderGuardSpi guard = invoiceOrderGuardSpiProvider.getIfAvailable();
         if (guard != null && guard.hasActiveInvoiceRequest(order.getId())) {
             throw new BizException(ReturnErrorCode.STATUS_INVALID,
-                    "订单存在有效开票申请，请先驳回待开票申请或线下红冲处理");
+                    "订单存在有效开票申请：SUBMITTED/PROCESSING 请财务驳回开票申请，ISSUED 请财务先录入红字发票执行红冲后再申请售后");
         }
     }
 

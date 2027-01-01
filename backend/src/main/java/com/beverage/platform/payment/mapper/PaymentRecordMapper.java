@@ -54,20 +54,30 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
                                       @Param("bizType") String bizType);
 
     /**
-     * 兜底补偿：线上渠道已 SUCCESS 且不存在任何退款记录，并满足以下任一异常的 ORDER 支付单：
-     * (a) 关联订单已 CANCELLED（迟到支付漏建退款单/人为缺失）；
-     * (b) 同订单已存在另一笔更早的 SUCCESS/REFUNDED 支付单（p2.id < p.id，异常重复扣款漏建退款单）；
+     * 兜底补偿：线上渠道已 SUCCESS 且不存在任何有效退款（PENDING/PROCESSING/SUCCESS；仅 FAILED 的历史尝试不屏蔽，由补偿服务查单后受控重试），
+     * 并满足以下任一异常的 ORDER / CREDIT_REPAY 支付单：
+     * (a) ORDER 关联订单已 CANCELLED（迟到支付漏建退款单/人为缺失）；
+     * (b) ORDER 同订单已存在另一笔更早的“有效成功”支付单（p2.id < p.id 且 p2.status='SUCCESS'，
+     *     且 p2 未被原路全额退回；已 REFUNDED 的 P1 绝不能作为把 P2 也退掉的理由）；
      *     但订单处于 REFUNDING + SELF_INSTANT_REFUND 多支付单歧义态时不在 SQL 内自动退还（由 ERROR 告警转人工）；
-     * (c) 订单处于 REFUNDING 且 cancel_type='SELF_INSTANT_REFUND'（仅整单取消秒退，严禁误退部分退货
+     * (c) ORDER 订单处于 REFUNDING 且 cancel_type='SELF_INSTANT_REFUND'（仅整单取消秒退，严禁误退部分退货
      *     AFTER_SALE_REFUND），订单 update_time 超过 2 分钟缓冲（避免与正常同步发起退款竞态），且该订单下
-     *     SUCCESS/REFUNDED 支付单恰好 1 笔。
+     *     SUCCESS/REFUNDED 支付单恰好 1 笔；
+     * (d) CREDIT_REPAY 同还款单已存在另一笔更早的“有效成功”支付单（p2.status='SUCCESS' 且未被原路全额退回），
+     *     且当前支付单 p 不是还款单实际核销绑定的主支付（biz_credit_repayment.payment_id = p.id）；
+     * (e) 当前支付单 p（迟到/重复扣款单，如较早生成的 P1）已存在 FAILED 的自动退款记录（refund:late-pay:%），
+     *     供补偿服务对其执行受控重试（CREDIT_REPAY 实际核销主支付除外）；
+     * 判定“更早有效支付单 p2”时，除 p2 必须仍为 SUCCESS 且无原路全额成功退款外，还排除 p2 自身已存在任意状态
+     * 迟到/重复扣款自动退款记录（refund:late-pay:% 或 return_id IS NULL 的 ORDER_CANCEL/CREDIT_REPAY 退款）的情形，
+     * 避免迟到单 P1 的自动退款处于 PENDING/PROCESSING/FAILED 时把真正入账的主支付 P2 误判为重复单而再次退款。
      * 过滤条件全部下推 SQL 并单批 LIMIT 200，避免生产全量加载。
      */
     @Select("""
             SELECT p.* FROM biz_payment_record p
              WHERE p.status = 'SUCCESS'
                AND p.channel IN ('WECHAT_JSAPI', 'WECHAT_APP', 'ALIPAY_APP')
-               AND NOT EXISTS (SELECT 1 FROM biz_refund_record r WHERE r.payment_id = p.id)
+               AND NOT EXISTS (SELECT 1 FROM biz_refund_record r
+                                WHERE r.payment_id = p.id AND r.status IN ('PENDING', 'PROCESSING', 'SUCCESS'))
                AND (
                     (
                         p.biz_type = 'ORDER'
@@ -77,7 +87,17 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
                             OR (
                                 EXISTS (SELECT 1 FROM biz_payment_record p2
                                          WHERE p2.order_id = p.order_id AND p2.id < p.id
-                                           AND p2.biz_type = 'ORDER' AND p2.status IN ('SUCCESS', 'REFUNDED'))
+                                           AND p2.biz_type = 'ORDER' AND p2.status = 'SUCCESS'
+                                           AND NOT EXISTS (SELECT 1 FROM biz_refund_record r2
+                                                            WHERE r2.payment_id = p2.id
+                                                              AND r2.refund_type = 'ORIGINAL'
+                                                              AND r2.status = 'SUCCESS'
+                                                              AND r2.refund_amount >= p2.amount)
+                                           AND NOT EXISTS (SELECT 1 FROM biz_refund_record r3
+                                                            WHERE r3.payment_id = p2.id
+                                                              AND (r3.idempotent_key LIKE 'refund:late-pay:%'
+                                                                   OR (r3.return_id IS NULL
+                                                                       AND r3.biz_type IN ('ORDER_CANCEL', 'CREDIT_REPAY')))))
                                 AND NOT EXISTS (SELECT 1 FROM biz_order ox
                                                  WHERE ox.order_no = p.order_no AND ox.deleted = 0
                                                    AND ox.status = 'REFUNDING' AND ox.cancel_type = 'SELF_INSTANT_REFUND')
@@ -96,8 +116,27 @@ public interface PaymentRecordMapper extends BaseMapper<PaymentRecord> {
                         p.biz_type = 'CREDIT_REPAY'
                         AND EXISTS (SELECT 1 FROM biz_payment_record p2
                                      WHERE p2.order_id = p.order_id AND p2.id < p.id
-                                       AND p2.biz_type = 'CREDIT_REPAY'
-                                       AND p2.status IN ('SUCCESS', 'REFUNDED'))
+                                       AND p2.biz_type = 'CREDIT_REPAY' AND p2.status = 'SUCCESS'
+                                       AND NOT EXISTS (SELECT 1 FROM biz_refund_record r2
+                                                        WHERE r2.payment_id = p2.id
+                                                          AND r2.refund_type = 'ORIGINAL'
+                                                          AND r2.status = 'SUCCESS'
+                                                          AND r2.refund_amount >= p2.amount)
+                                       AND NOT EXISTS (SELECT 1 FROM biz_refund_record r3
+                                                        WHERE r3.payment_id = p2.id
+                                                          AND (r3.idempotent_key LIKE 'refund:late-pay:%'
+                                                               OR (r3.return_id IS NULL
+                                                                   AND r3.biz_type IN ('ORDER_CANCEL', 'CREDIT_REPAY')))))
+                        AND NOT EXISTS (SELECT 1 FROM biz_credit_repayment cr
+                                         WHERE cr.id = p.order_id AND cr.payment_id = p.id)
+                    )
+                    OR (
+                        EXISTS (SELECT 1 FROM biz_refund_record rf
+                                 WHERE rf.payment_id = p.id AND rf.status = 'FAILED'
+                                   AND rf.idempotent_key LIKE 'refund:late-pay:%')
+                        AND NOT EXISTS (SELECT 1 FROM biz_credit_repayment cr
+                                         WHERE p.biz_type = 'CREDIT_REPAY'
+                                           AND cr.id = p.order_id AND cr.payment_id = p.id)
                     )
                )
              ORDER BY p.id ASC

@@ -15,6 +15,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -51,6 +53,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class InvoiceRequestService {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final Logger log = LoggerFactory.getLogger(InvoiceRequestService.class);
     private static final Set<String> ELIGIBLE_STATUSES = InvoiceOrderAmountGuard.ELIGIBLE_STATUSES;
     private static final int MAX_PDF_BYTES = 10 * 1024 * 1024;
 
@@ -227,7 +230,8 @@ public class InvoiceRequestService {
             throw new BizException(InvoiceErrorCode.TITLE_NOT_FOUND, "开票申请不存在");
         }
         if (InvoiceRequestStatus.REJECTED.name().equals(req.getStatus())
-                || InvoiceRequestStatus.ISSUED.name().equals(req.getStatus())) {
+                || InvoiceRequestStatus.ISSUED.name().equals(req.getStatus())
+                || InvoiceRequestStatus.RED_FLUSHED.name().equals(req.getStatus())) {
             throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID);
         }
         orderAmountGuard.ensureStillInvoiceable(req);
@@ -279,7 +283,8 @@ public class InvoiceRequestService {
             throw new BizException(InvoiceErrorCode.TITLE_NOT_FOUND, "开票申请不存在");
         }
         if (InvoiceRequestStatus.REJECTED.name().equals(req.getStatus())
-                || InvoiceRequestStatus.ISSUED.name().equals(req.getStatus())) {
+                || InvoiceRequestStatus.ISSUED.name().equals(req.getStatus())
+                || InvoiceRequestStatus.RED_FLUSHED.name().equals(req.getStatus())) {
             throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID);
         }
         if (!InvoiceRequestStatus.SUBMITTED.name().equals(req.getStatus())
@@ -292,6 +297,47 @@ public class InvoiceRequestService {
             throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID);
         }
         requestOrderMapper.deleteByRequestId(req.getId());
+        return InvoiceServiceImplSupport.toVo(requestMapper.selectById(req.getId()), jsonMapper);
+    }
+
+    /**
+     * 财务录入红字发票红冲已开票（ISSUED）申请：CAS ISSUED -> RED_FLUSHED，同事务删除关联行释放订单占用，
+     * handle_by/handle_time 记录操作人/时间，reject_reason 存结构化红冲审计文本（红字发票号+原因）；
+     * 重复红冲或非 ISSUED 状态一律 409 INVOICE_409_001。已开蓝票必须真实红冲后才允许退货/重新开票，杜绝虚开。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public InvoiceRequestVo redFlush(Long operatorId, Long id, String redInvoiceNo, String reason) {
+        String no = trimToNull(redInvoiceNo);
+        if (no == null) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "redInvoiceNo 不能为空");
+        }
+        if (no.length() > 64) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "redInvoiceNo 不能超过 64 字符");
+        }
+        String trimmedReason = trimToNull(reason);
+        if (trimmedReason == null) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "红冲原因必填");
+        }
+        if (trimmedReason.length() > 255) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "红冲原因不能超过 255 字符");
+        }
+        InvoiceRequest req = id == null ? null : requestMapper.selectByIdForUpdate(id);
+        if (req == null) {
+            throw new BizException(InvoiceErrorCode.TITLE_NOT_FOUND, "开票申请不存在");
+        }
+        if (!InvoiceRequestStatus.ISSUED.name().equals(req.getStatus())) {
+            throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID,
+                    "仅已开票（ISSUED）的申请可录入红字发票红冲");
+        }
+        String auditText = truncate("RED_FLUSH redInvoiceNo=" + no + " reason=" + trimmedReason, 255);
+        int affected = requestMapper.markRedFlushed(req.getId(), InvoiceRequestStatus.ISSUED.name(),
+                InvoiceRequestStatus.RED_FLUSHED.name(), auditText, operatorId, LocalDateTime.now(ZONE));
+        if (affected != 1) {
+            throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID);
+        }
+        requestOrderMapper.deleteByRequestId(req.getId());
+        log.info("invoice red flush audit requestId={} originalInvoiceNo={} redInvoiceNo={} operatorId={}",
+                req.getId(), req.getInvoiceNo(), no, operatorId);
         return InvoiceServiceImplSupport.toVo(requestMapper.selectById(req.getId()), jsonMapper);
     }
 
@@ -342,5 +388,12 @@ public class InvoiceRequestService {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
     }
 }
