@@ -108,5 +108,8 @@ class PlatformMaintenanceJobIntegrationTest extends PaymentIntegrationTestSuppor
         assertTrue(scheduler.runCancelExpiredOrders());
         assertTrue(scheduler.runAutoReceiveExpiredOrders());
         assertTrue(scheduler.runReclaimPublicSea());
+        assertTrue(scheduler.runCreditOverdueScan());
+        assertTrue(scheduler.runCreditRepayRemind());
+        assertTrue(scheduler.runUnlockCommissions());
     }
 }

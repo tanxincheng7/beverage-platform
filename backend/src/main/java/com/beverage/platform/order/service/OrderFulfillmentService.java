@@ -16,6 +16,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.beverage.platform.common.context.StoreContext;
 import com.beverage.platform.common.constant.BusinessConstants;
 import com.beverage.platform.common.enums.DeliveryType;
+import com.beverage.platform.common.enums.OrderItemType;
 import com.beverage.platform.common.enums.OrderSource;
 import com.beverage.platform.common.enums.OrderStatus;
 import com.beverage.platform.common.enums.SettlementType;
@@ -26,8 +27,13 @@ import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.CreditFreezeResult;
 import com.beverage.platform.common.spi.CreditOrderSpi;
+import com.beverage.platform.common.spi.OrderShippedCommissionEvent;
+import com.beverage.platform.common.spi.OrderShippedCommissionHook;
+import com.beverage.platform.common.spi.OrderShippedCommissionItem;
 import com.beverage.platform.common.spi.StoreContextProvider;
 import com.beverage.platform.common.spi.StoreLastOrderUpdater;
+import com.beverage.platform.customer.facade.StoreSnapshotFacade;
+import com.beverage.platform.customer.facade.StoreSnapshotInfo;
 import com.beverage.platform.order.dto.ConfirmDeliveryRequest;
 import com.beverage.platform.order.dto.DeliverySlipItemVo;
 import com.beverage.platform.order.dto.DeliverySlipVo;
@@ -56,6 +62,8 @@ public class OrderFulfillmentService {
     private final StoreContextProvider storeContextProvider;
     private final StoreLastOrderUpdater storeLastOrderUpdater;
     private final ObjectProvider<CreditOrderSpi> creditSpiProvider;
+    private final ObjectProvider<OrderShippedCommissionHook> commissionHookProvider;
+    private final StoreSnapshotFacade storeSnapshotFacade;
     private final JdbcTemplate jdbcTemplate;
 
     public OrderFulfillmentService(OrderMapper orderMapper,
@@ -65,6 +73,8 @@ public class OrderFulfillmentService {
                                    StoreContextProvider storeContextProvider,
                                    StoreLastOrderUpdater storeLastOrderUpdater,
                                    ObjectProvider<CreditOrderSpi> creditSpiProvider,
+                                   ObjectProvider<OrderShippedCommissionHook> commissionHookProvider,
+                                   StoreSnapshotFacade storeSnapshotFacade,
                                    JdbcTemplate jdbcTemplate) {
         this.orderMapper = orderMapper;
         this.orderQueryService = orderQueryService;
@@ -73,15 +83,20 @@ public class OrderFulfillmentService {
         this.storeContextProvider = storeContextProvider;
         this.storeLastOrderUpdater = storeLastOrderUpdater;
         this.creditSpiProvider = creditSpiProvider;
+        this.commissionHookProvider = commissionHookProvider;
+        this.storeSnapshotFacade = storeSnapshotFacade;
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    /** 开始配货/锁单：PAID_WAIT_PICK → PICKING（version CAS；同操作人重复点击幂等；READ_COMMITTED 保证失败复查读最新已提交状态） */
+    /** 开始配货/锁单：PAID_WAIT_PICK → PICKING（先锁订单行再校验在途售后，version CAS；同操作人重复点击幂等） */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderDetailVo startPicking(Long orderId, Long operatorId) {
-        Order order = orderQueryService.requireOrder(orderId);
+        Order order = lockOrder(orderId);
         if (OrderStatus.PICKING.name().equals(order.getStatus()) && Objects.equals(operatorId, order.getPickBy())) {
             return orderQueryService.detail(order);
+        }
+        if (hasInflightReturn(orderId)) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "订单存在在途售后单，禁止配货/出库");
         }
         if (!OrderStatus.PAID_WAIT_PICK.name().equals(order.getStatus())) {
             throw new BizException(OrderErrorCode.STATUS_INVALID);
@@ -107,12 +122,15 @@ public class OrderFulfillmentService {
         return orderQueryService.detailById(orderId);
     }
 
-    /** 人工改派换仓：仅 PAID_WAIT_PICK；bizNo = orderNo:reassign:{seq}；库存与 warehouse_id 原子迁移 */
-    @Transactional
+    /** 人工改派换仓：仅 PAID_WAIT_PICK；bizNo = orderNo:reassign:{seq}；按剩余可发数量迁移锁库（拦截在途售后） */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderDetailVo reassignWarehouse(Long orderId, Long newWarehouseId, Long operatorId) {
-        Order order = orderQueryService.requireOrder(orderId);
+        Order order = lockOrder(orderId);
         if (!OrderStatus.PAID_WAIT_PICK.name().equals(order.getStatus())) {
             throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        if (hasInflightReturn(orderId)) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "订单存在在途售后单，禁止配货/出库");
         }
         if (Objects.equals(order.getWarehouseId(), newWarehouseId)) {
             throw new BizException(WarehouseErrorCode.SAME_WAREHOUSE);
@@ -122,7 +140,10 @@ public class OrderFulfillmentService {
             throw new BizException(WarehouseErrorCode.WAREHOUSE_NOT_FOUND, "目标仓已停用");
         }
         List<OrderItem> items = orderQueryService.loadItems(orderId);
-        List<StockItem> stockItems = OrderItemSupport.toStockItems(items);
+        List<StockItem> stockItems = remainingStockItems(items);
+        if (order.getWarehouseId() != null && stockItems.isEmpty()) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "订单无剩余可发数量，禁止换仓");
+        }
         int seqAffected = orderMapper.incrementReassignSeq(orderId);
         if (seqAffected != 1) {
             throw new BizException(OrderErrorCode.STATUS_INVALID);
@@ -147,12 +168,20 @@ public class OrderFulfillmentService {
         return orderQueryService.detailById(orderId);
     }
 
-    /** 出库发货：PICKING → SHIPPED；校验配送字段、实扣锁定库存（主品+赠品）、写 auto_receive_at、赊销出库通知 */
-    @Transactional
+    /** 出库发货：先锁订单行再校验在途售后，PICKING → SHIPPED；校验配送字段、实扣锁定库存（主品+赠品）、写 auto_receive_at、赊销出库通知 */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderDetailVo ship(Long orderId, ShipRequest request, Long operatorId) {
-        Order order = orderQueryService.requireOrder(orderId);
+        Order order = lockOrder(orderId);
         if (!OrderStatus.PICKING.name().equals(order.getStatus())) {
             throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        if (hasInflightReturn(orderId)) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "订单存在在途售后单，禁止配货/出库");
+        }
+        List<OrderItem> items = orderQueryService.loadItems(orderId);
+        List<StockItem> shipItems = remainingStockItems(items);
+        if (order.getWarehouseId() != null && shipItems.isEmpty()) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID, "订单无剩余可发数量，禁止出库");
         }
         boolean creditOrder = SettlementType.CREDIT.name().equals(order.getSettlementType());
         CreditOrderSpi creditSpi = creditOrder ? creditSpiProvider.getIfAvailable() : null;
@@ -175,6 +204,7 @@ public class OrderFulfillmentService {
                 .set(Order::getStatus, OrderStatus.SHIPPED.name())
                 .set(Order::getShippedTime, now)
                 .set(Order::getAutoReceiveAt, autoReceiveAt)
+                .set(Order::getAfterSaleExpireAt, autoReceiveAt)
                 .set(Order::getLogisticsNo, logisticsNo)
                 .set(Order::getDriverName, driverName)
                 .set(Order::getDriverPlate, driverPlate)
@@ -183,15 +213,116 @@ public class OrderFulfillmentService {
         if (affected != 1) {
             throw new BizException(OrderErrorCode.STATUS_INVALID);
         }
-        List<OrderItem> items = orderQueryService.loadItems(orderId);
-        List<StockItem> stockItems = OrderItemSupport.toStockItems(items);
-        if (order.getWarehouseId() != null && !stockItems.isEmpty()) {
-            warehouseStockFacade.deductOutStocks(order.getWarehouseId(), stockItems, order.getOrderNo(), operatorId);
+        if (order.getWarehouseId() != null && !shipItems.isEmpty()) {
+            warehouseStockFacade.deductOutStocks(order.getWarehouseId(), shipItems, order.getOrderNo(), operatorId);
         }
         if (creditOrder) {
             creditSpi.onOrderShipped(orderId, order.getStoreId(), order.getTotalAmount(), now);
         }
+        OrderShippedCommissionHook commissionHook = commissionHookProvider.getIfAvailable();
+        if (commissionHook != null) {
+            StoreSnapshotInfo store = storeSnapshotFacade.getStoreSnapshot(order.getStoreId());
+            // 佣金计提以实际出库数量/金额为准：未出库已退完的箱数不得再计佣
+            List<OrderShippedCommissionItem> commissionItems = shippedCommissionItems(items);
+            BigDecimal shippedGoodsAmount = OrderItemSupport.zero();
+            for (OrderShippedCommissionItem commissionItem : commissionItems) {
+                shippedGoodsAmount = shippedGoodsAmount.add(commissionItem.lineAmount());
+            }
+            shippedGoodsAmount = OrderItemSupport.scale(shippedGoodsAmount);
+            BigDecimal freightAmount = OrderItemSupport.scale(order.getFreightAmount());
+            BigDecimal preShipReturnedMain = preShipReturnedMainAmount(items);
+            commissionHook.onOrderShipped(new OrderShippedCommissionEvent(orderId, order.getOrderNo(),
+                    order.getStoreId(), store == null ? null : store.ownerUserId(), order.getUserId(),
+                    order.getSalesmanId(), order.getSettlementType(), order.getPayChannel(),
+                    shippedGoodsAmount, freightAmount, OrderItemSupport.scale(shippedGoodsAmount.add(freightAmount)),
+                    now, autoReceiveAt, commissionItems, preShipReturnedMain));
+        }
         return orderQueryService.detailById(orderId);
+    }
+
+    /** 锁定订单行（与退货提交/审核同一把行锁串行化，消除在途售后检查-后行动竞态） */
+    private Order lockOrder(Long orderId) {
+        Order order = orderId == null ? null : orderMapper.selectByIdForUpdate(orderId);
+        if (order == null) {
+            throw new BizException(OrderErrorCode.ORDER_NOT_FOUND);
+        }
+        return order;
+    }
+
+    private boolean hasInflightReturn(Long orderId) {
+        Integer count = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM biz_return_order
+                 WHERE order_id = ? AND deleted = 0
+                   AND status IN ('PENDING', 'APPROVED', 'GOODS_RECEIVED')
+                """, Integer.class, orderId);
+        return count != null && count > 0;
+    }
+
+    /** 发货仅扣除剩余可发数量（qty - refunded_qty）；剩余为 0 的明细不扣库存 */
+    private static List<StockItem> remainingStockItems(List<OrderItem> items) {
+        java.util.Map<Long, Integer> merged = new java.util.TreeMap<>();
+        for (OrderItem item : items) {
+            int remaining = remainingQty(item);
+            if (remaining > 0) {
+                merged.merge(item.getSkuId(), remaining, Integer::sum);
+            }
+        }
+        List<StockItem> result = new java.util.ArrayList<>();
+        merged.forEach((skuId, qty) -> result.add(new StockItem(skuId, qty)));
+        return result;
+    }
+
+    /** 实际出库佣金基数：排除赠品行与已退清主品行，仅按剩余可发箱数及比例行金额计佣 */
+    private static List<OrderShippedCommissionItem> shippedCommissionItems(List<OrderItem> items) {
+        List<OrderShippedCommissionItem> result = new java.util.ArrayList<>();
+        for (OrderItem item : items) {
+            if (!OrderItemType.NORMAL.name().equals(item.getItemType())) {
+                continue;
+            }
+            int shippedQty = remainingQty(item);
+            if (shippedQty <= 0) {
+                continue;
+            }
+            result.add(new OrderShippedCommissionItem(item.getItemType(), item.getSkuId(), item.getSkuName(),
+                    shippedQty, OrderItemSupport.scale(item.getUnitPrice()), shippedLineAmount(item, shippedQty)));
+        }
+        return result;
+    }
+
+    private static int remainingQty(OrderItem item) {
+        int qty = item.getQty() == null ? 0 : item.getQty();
+        int refunded = item.getRefundedQty() == null ? 0 : item.getRefundedQty();
+        return Math.max(0, qty - refunded);
+    }
+
+    /** 实际出库行金额 = round(line_amount * shippedQty / qty, 2, HALF_UP)；未发生未出库退款时取原行金额 */
+    private static BigDecimal shippedLineAmount(OrderItem item, int shippedQty) {
+        BigDecimal full = OrderItemSupport.scale(item.getLineAmount() == null
+                ? OrderItemSupport.zero() : item.getLineAmount());
+        int qty = item.getQty() == null ? 0 : item.getQty();
+        if (qty <= 0 || shippedQty == qty) {
+            return full;
+        }
+        return full.multiply(BigDecimal.valueOf(shippedQty))
+                .divide(BigDecimal.valueOf(qty), 2, RoundingMode.HALF_UP);
+    }
+
+    /** 出库前已完结的未出库主品退货净额（原行金额 - 实际出库行金额之和），供追回分子对齐 */
+    private static BigDecimal preShipReturnedMainAmount(List<OrderItem> items) {
+        BigDecimal sum = OrderItemSupport.zero();
+        for (OrderItem item : items) {
+            if (!OrderItemType.NORMAL.name().equals(item.getItemType())) {
+                continue;
+            }
+            int totalQty = item.getQty() == null ? 0 : item.getQty();
+            int shippedQty = remainingQty(item);
+            if (shippedQty < totalQty) {
+                BigDecimal full = OrderItemSupport.scale(item.getLineAmount() == null
+                        ? OrderItemSupport.zero() : item.getLineAmount());
+                sum = sum.add(full.subtract(shippedLineAmount(item, shippedQty)));
+            }
+        }
+        return OrderItemSupport.scale(sum);
     }
 
     /** 三联送货单数据：仅 PICKING/SHIPPED 可打印，原子递增 print_count */
@@ -208,15 +339,34 @@ public class OrderFulfillmentService {
         Order order = orderQueryService.requireOrder(orderId);
         String warehouseName = order.getWarehouseId() == null ? null : warehouseFacade.getWarehouse(order.getWarehouseId()).name();
         List<OrderItem> items = orderQueryService.loadItems(orderId);
-        List<DeliverySlipItemVo> slipItems = items.stream()
-                .map(i -> new DeliverySlipItemVo(i.getItemType(), i.getSkuName(), i.getSpec(), i.getQty(),
-                        OrderItemSupport.scale(i.getUnitPrice()), OrderItemSupport.scale(i.getLineAmount())))
-                .toList();
+        // 仅主品行按实际可发箱数（qty - refunded_qty）与比例行金额折算；赠品行保持原发货数量（出库后 RETURN_GIFT 不改已发赠品）
+        List<DeliverySlipItemVo> slipItems = new java.util.ArrayList<>();
+        BigDecimal goodsAmount = OrderItemSupport.zero();
+        BigDecimal giftRefAmount = OrderItemSupport.zero();
+        for (OrderItem i : items) {
+            if (OrderItemType.NORMAL.name().equals(i.getItemType())) {
+                int shippedQty = remainingQty(i);
+                BigDecimal lineAmount = shippedLineAmount(i, shippedQty);
+                goodsAmount = goodsAmount.add(lineAmount);
+                slipItems.add(new DeliverySlipItemVo(i.getItemType(), i.getSkuName(), i.getSpec(), shippedQty,
+                        OrderItemSupport.scale(i.getUnitPrice()), lineAmount));
+            } else {
+                int qty = i.getQty() == null ? 0 : i.getQty();
+                BigDecimal refPrice = OrderItemSupport.scale(i.getGiftRefPrice() == null
+                        ? OrderItemSupport.zero() : i.getGiftRefPrice());
+                giftRefAmount = giftRefAmount.add(refPrice.multiply(BigDecimal.valueOf(qty)));
+                slipItems.add(new DeliverySlipItemVo(i.getItemType(), i.getSkuName(), i.getSpec(), qty,
+                        OrderItemSupport.scale(i.getUnitPrice()), OrderItemSupport.scale(i.getLineAmount())));
+            }
+        }
+        goodsAmount = OrderItemSupport.scale(goodsAmount);
+        giftRefAmount = OrderItemSupport.scale(giftRefAmount);
+        BigDecimal freightAmount = OrderItemSupport.scale(order.getFreightAmount());
+        BigDecimal totalAmount = OrderItemSupport.scale(goodsAmount.add(freightAmount));
         return new DeliverySlipVo(order.getId(), order.getOrderNo(), order.getPrintCount(), LocalDateTime.now(),
                 order.getStoreName(), order.getReceiverName(), order.getReceiverPhone(), order.getReceiverAddress(),
                 order.getDeliveryType(), order.getWarehouseId(), warehouseName, slipItems,
-                OrderItemSupport.scale(order.getGoodsAmount()), OrderItemSupport.scale(order.getFreightAmount()),
-                OrderItemSupport.scale(order.getGiftRefAmount()), OrderItemSupport.scale(order.getTotalAmount()),
+                goodsAmount, freightAmount, giftRefAmount, totalAmount,
                 order.getSalesmanId(), order.getDriverName(), order.getDriverPlate(), order.getLogisticsNo(),
                 order.getRemark(), order.getShippedTime());
     }

@@ -26,6 +26,8 @@
         <springdoc.version>3.1.1</springdoc.version>
         <archunit.version>1.5.1</archunit.version>
         <wiremock.version>3.13.1</wiremock.version>
+        <!-- Excel 导出：Apache POI SXSSFWorkbook 流式写出（评估 fastexcel/Fesod 后优先选用稳定 POI 方案，规避 Boot 4.1 依赖冲突） -->
+        <poi.version>5.3.0</poi.version>
     </properties>
 
     <dependencies>
@@ -101,6 +103,13 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>${springdoc.version}</version>
+        </dependency>
+
+        <!-- Excel 导出（5 张标准报表，SXSSF 流式；仅 OOXML 写出，不引入任何 OSS/地图 SDK） -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>${poi.version}</version>
         </dependency>
 
         <!-- 测试 -->

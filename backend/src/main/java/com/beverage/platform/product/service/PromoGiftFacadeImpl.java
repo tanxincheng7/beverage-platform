@@ -22,6 +22,7 @@ import com.beverage.platform.product.entity.ProductSku;
 import com.beverage.platform.product.entity.SkuAreaRule;
 import com.beverage.platform.product.entity.PromoGiftRule;
 import com.beverage.platform.product.error.ProductErrorCode;
+import com.beverage.platform.product.facade.GiftRuleInfo;
 import com.beverage.platform.product.facade.GiftSnapshot;
 import com.beverage.platform.product.facade.PromoGiftFacade;
 import com.beverage.platform.product.facade.PromoItem;
@@ -54,6 +55,19 @@ public class PromoGiftFacadeImpl implements PromoGiftFacade {
         this.spuMapper = spuMapper;
         this.areaRuleEvaluator = areaRuleEvaluator;
         this.storeProfileProvider = storeProfileProvider;
+    }
+
+    @Override
+    public GiftRuleInfo getRule(Long ruleId) {
+        if (ruleId == null) {
+            return null;
+        }
+        PromoGiftRule rule = promoGiftRuleMapper.selectById(ruleId);
+        if (rule == null) {
+            return null;
+        }
+        return new GiftRuleInfo(rule.getId(), rule.getRuleType(), rule.getMainSkuId(), rule.getThresholdQty(),
+                rule.getThresholdAmount(), rule.getGiftQty(), rule.getPerTier(), rule.getMaxGiftQty());
     }
 
     @Override

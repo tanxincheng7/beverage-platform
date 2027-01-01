@@ -16,6 +16,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.beverage.platform.auth.facade.CurrentUserContextFacade;
 import com.beverage.platform.common.enums.HandoverBizType;
+import com.beverage.platform.common.enums.HandoverMode;
 import com.beverage.platform.common.enums.RoleCode;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.spi.HandoverContext;
@@ -73,6 +74,25 @@ public class HandoverService {
         if (targets.isEmpty()) {
             throw new BizException(StoreErrorCode.HANDOVER_VALIDATION_FAILED, "无可交接门店");
         }
+        boolean hasStoreIds = request.storeIds() != null && !request.storeIds().isEmpty();
+        HandoverMode effectiveMode;
+        if (request.mode() == HandoverMode.PARTIAL_STORE_TRANSFER) {
+            if (!hasStoreIds) {
+                throw new BizException(StoreErrorCode.HANDOVER_VALIDATION_FAILED, "部分门店划转必须指定 storeIds");
+            }
+            effectiveMode = HandoverMode.PARTIAL_STORE_TRANSFER;
+        } else if (request.mode() == HandoverMode.RESIGNATION) {
+            long totalFromStores = storeMapper.selectCount(new LambdaQueryWrapper<Store>()
+                    .eq(Store::getSalesmanId, fromUserId));
+            if (targets.size() < totalFromStores) {
+                throw new BizException(StoreErrorCode.HANDOVER_VALIDATION_FAILED,
+                        "离职交接仍留有未划转门店，请使用 PARTIAL_STORE_TRANSFER 或划转全部门店");
+            }
+            effectiveMode = HandoverMode.RESIGNATION;
+        } else {
+            // 未显式声明模式：传入非空 storeIds 一律按部分门店划转处理，未传则视为整人离职全量交接
+            effectiveMode = hasStoreIds ? HandoverMode.PARTIAL_STORE_TRANSFER : HandoverMode.RESIGNATION;
+        }
 
         LocalDateTime now = LocalDateTime.now();
         long handoverLogId = IdWorker.getId();
@@ -88,6 +108,7 @@ public class HandoverService {
         }
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("regionBypass", true);
+        snapshot.put("handoverMode", effectiveMode.name());
         snapshot.put("stores", storeSnapshots);
 
         HandoverLog handoverLog = new HandoverLog();
@@ -109,7 +130,8 @@ public class HandoverService {
             }
         }
 
-        HandoverContext context = new HandoverContext(handoverLogId, fromUserId, toUserId, operatorId, storeIds, true);
+        HandoverContext context = new HandoverContext(handoverLogId, fromUserId, toUserId, operatorId, storeIds, true,
+                effectiveMode);
         for (HandoverDomainHook hook : hooks) {
             log.info("handover hook invoke domain={} handoverLogId={}", hook.domain(), handoverLogId);
             hook.onStoreHandover(context);

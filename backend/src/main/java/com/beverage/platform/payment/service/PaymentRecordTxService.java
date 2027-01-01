@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Objects;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -18,6 +19,7 @@ import com.beverage.platform.common.enums.PaymentStatus;
 import com.beverage.platform.common.enums.SettlementType;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
+import com.beverage.platform.common.spi.CreditRepaymentSpi;
 import com.beverage.platform.order.error.OrderErrorCode;
 import com.beverage.platform.order.facade.OrderPaymentFacade;
 import com.beverage.platform.order.facade.OrderPaymentSnapshot;
@@ -34,10 +36,13 @@ public class PaymentRecordTxService {
 
     private final PaymentRecordMapper paymentRecordMapper;
     private final OrderPaymentFacade orderPaymentFacade;
+    private final ObjectProvider<CreditRepaymentSpi> creditRepaymentSpiProvider;
 
-    public PaymentRecordTxService(PaymentRecordMapper paymentRecordMapper, OrderPaymentFacade orderPaymentFacade) {
+    public PaymentRecordTxService(PaymentRecordMapper paymentRecordMapper, OrderPaymentFacade orderPaymentFacade,
+                                  ObjectProvider<CreditRepaymentSpi> creditRepaymentSpiProvider) {
         this.paymentRecordMapper = paymentRecordMapper;
         this.orderPaymentFacade = orderPaymentFacade;
+        this.creditRepaymentSpiProvider = creditRepaymentSpiProvider;
     }
 
     public record PaymentAttempt(PaymentRecord record) {
@@ -100,6 +105,63 @@ public class PaymentRecordTxService {
             }
         }
         throw new BizException(CommonErrorCode.CONFLICT, "发起支付并发冲突，请重试");
+    }
+
+    /**
+     * 赊销还款线上支付短事务：仅创建/复用本还款单（order_id=repaymentId）的 CREDIT_REPAY PAYING 支付单，
+     * 金额与渠道由 credit 从还款单后端读取后传入；同还款单存在其他渠道 PAYING 单则 409 PAY_409_001。
+     * 幂等键 pay:{repaymentNo}:{channel}:{attemptNo}。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public PaymentAttempt prepareCreditRepayPayment(Long repaymentId, String repaymentNo, Long storeId,
+                                                    BigDecimal amount, PaymentChannel channel) {
+        if (repaymentId == null || repaymentNo == null || repaymentNo.isBlank() || storeId == null
+                || amount == null || amount.compareTo(BigDecimal.ZERO) <= 0 || channel == null
+                || channel == PaymentChannel.OFFLINE_TRANSFER) {
+            throw new BizException(PaymentErrorCode.CHANNEL_PARAM_INVALID, "还款支付参数不合法");
+        }
+        BigDecimal scaled = PaymentAmounts.scale(amount);
+        // 先锁定还款单行并强制校验 status == PENDING（跨模块经 CreditRepaymentSpi），防并发生成第二笔支付单
+        CreditRepaymentSpi repaymentSpi = creditRepaymentSpiProvider.getIfAvailable();
+        if (repaymentSpi == null) {
+            throw new BizException(CommonErrorCode.UNSUPPORTED_OPERATION, "赊销还款回调路由未实现");
+        }
+        repaymentSpi.lockPendingRepaymentForPayment(repaymentId, repaymentNo, storeId, scaled, channel.name());
+        PaymentRecord activeAny = paymentRecordMapper.selectActivePayingCreditRepay(repaymentId);
+        if (activeAny != null) {
+            if (!channel.name().equals(activeAny.getChannel())) {
+                throw new BizException(PaymentErrorCode.STATUS_INVALID, "还款单存在进行中的其他渠道支付单，请先完成该支付");
+            }
+            return new PaymentAttempt(activeAny);
+        }
+        for (int tries = 0; tries < 3; tries++) {
+            int attemptNo = paymentRecordMapper.countByOrderChannelAndBizType(repaymentId, channel.name(),
+                    PaymentBizType.CREDIT_REPAY.name()) + 1;
+            String idempotentKey = "pay:" + repaymentNo + ":" + channel.name() + ":" + attemptNo;
+            PaymentRecord record = new PaymentRecord();
+            record.setPaymentNo("PAY" + IdWorker.getId());
+            record.setOrderId(repaymentId);
+            record.setOrderNo(repaymentNo);
+            record.setStoreId(storeId);
+            record.setBizType(PaymentBizType.CREDIT_REPAY.name());
+            record.setChannel(channel.name());
+            record.setAmount(scaled);
+            record.setStatus(PaymentStatus.PAYING.name());
+            record.setOutTradeNo(record.getPaymentNo());
+            record.setOfflineVerifyStatus(OfflineVerifyStatus.NOT_REQUIRED.name());
+            record.setRefundedAmount(PaymentAmounts.scale(BigDecimal.ZERO));
+            record.setIdempotentKey(idempotentKey);
+            try {
+                paymentRecordMapper.insert(record);
+                return new PaymentAttempt(record);
+            } catch (DuplicateKeyException e) {
+                PaymentRecord existing = paymentRecordMapper.selectByIdempotentKey(idempotentKey);
+                if (existing != null && PaymentStatus.PAYING.name().equals(existing.getStatus())) {
+                    return new PaymentAttempt(existing);
+                }
+            }
+        }
+        throw new BizException(CommonErrorCode.CONFLICT, "发起还款支付并发冲突，请重试");
     }
 
     /** 短事务 2a：网关下单成功 CAS 回写 prepay_id（仅 PAYING 且无 prepay 或同值）；返回是否落库成功 */

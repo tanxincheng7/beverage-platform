@@ -33,7 +33,9 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
             // 分销、外勤、发票（8）
             "biz_dist_relation", "biz_dist_commission_rule", "biz_dist_commission_ledger",
             "biz_commission_account", "biz_commission_withdraw", "biz_visit_log",
-            "biz_invoice_title", "biz_invoice_request");
+            "biz_invoice_title", "biz_invoice_request",
+            // V9 Task 2.4 增量（2）
+            "biz_store_coordinate_submit", "biz_invoice_request_order");
 
     @Test
     void flywayHistoryContainsSuccessfulV1AndV2() {
@@ -52,6 +54,192 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV5 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '5' AND success = 1", Integer.class);
         assertEquals(1, countV5, "flyway_schema_history 应存在成功的 V5 记录");
+        Integer countV6 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '6' AND success = 1", Integer.class);
+        assertEquals(1, countV6, "flyway_schema_history 应存在成功的 V6 记录");
+        Integer countV7 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '7' AND success = 1", Integer.class);
+        assertEquals(1, countV7, "flyway_schema_history 应存在成功的 V7 记录");
+        Integer countV8 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '8' AND success = 1", Integer.class);
+        assertEquals(1, countV8, "flyway_schema_history 应存在成功的 V8 记录");
+        Integer countV9 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '9' AND success = 1", Integer.class);
+        assertEquals(1, countV9, "flyway_schema_history 应存在成功的 V9 记录");
+        Integer countV10 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '10' AND success = 1", Integer.class);
+        assertEquals(1, countV10, "flyway_schema_history 应存在成功的 V10 记录");
+        Integer countV11 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '11' AND success = 1", Integer.class);
+        assertEquals(1, countV11, "flyway_schema_history 应存在成功的 V11 记录");
+    }
+
+    @Test
+    void v10DistRelationAncestorPathWidenedTo2048() {
+        Integer widened = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_dist_relation'
+                   AND column_name = 'ancestor_path' AND data_type = 'varchar'
+                   AND character_maximum_length = 2048 AND is_nullable = 'NO'
+                """, Integer.class);
+        assertEquals(1, widened, "V10 biz_dist_relation.ancestor_path 必须为 VARCHAR(2048) NOT NULL");
+    }
+
+    @Test
+    void v11InvoiceHardeningColumnsAndUniqueKeysExist() {
+        Integer snapshotCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND column_name = 'title_snapshot' AND data_type = 'json' AND is_nullable = 'YES'
+                """, Integer.class);
+        assertEquals(1, snapshotCol, "V11 biz_invoice_request.title_snapshot JSON NULL 缺失");
+        Integer redCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND column_name = 'red_invoice_no' AND data_type = 'varchar'
+                   AND character_maximum_length = 64 AND is_nullable = 'YES'
+                """, Integer.class);
+        assertEquals(1, redCol, "V11 biz_invoice_request.red_invoice_no VARCHAR(64) NULL 缺失");
+        Integer invoiceNoUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND index_name = 'uk_invoice_no' AND column_name = 'invoice_no' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, invoiceNoUnique, "V11 biz_invoice_request.invoice_no 唯一约束缺失");
+        Integer redInvoiceNoUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND index_name = 'uk_red_invoice_no' AND column_name = 'red_invoice_no' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, redInvoiceNoUnique, "V11 biz_invoice_request.red_invoice_no 唯一约束缺失");
+    }
+
+    @Test
+    void v9SfaInvoiceTablesColumnsAndUniqueKeysExist() {
+        Integer coordCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_store_coordinate_submit'
+                   AND column_name IN ('store_id', 'salesman_id', 'lng', 'lat', 'status', 'idempotent_key')
+                """, Integer.class);
+        assertEquals(6, coordCols, "V9 biz_store_coordinate_submit 列缺失");
+        Integer coordUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_store_coordinate_submit'
+                   AND index_name = 'uk_store_coord_idempotent' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, coordUnique, "V9 biz_store_coordinate_submit 幂等唯一键缺失");
+        Integer linkCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request_order'
+                   AND column_name IN ('request_id', 'order_id', 'store_id', 'invoiced_amount')
+                """, Integer.class);
+        assertEquals(4, linkCols, "V9 biz_invoice_request_order 列缺失");
+        Integer orderUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request_order'
+                   AND index_name = 'uk_invoice_request_order' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, orderUnique, "V9 biz_invoice_request_order.order_id 唯一约束缺失");
+        Integer rejectCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request'
+                   AND column_name = 'reject_reason'
+                """, Integer.class);
+        assertEquals(1, rejectCol, "V9 biz_invoice_request.reject_reason 缺失");
+        String amountType = jdbcTemplate.queryForObject("""
+                SELECT CONCAT(data_type, '(', numeric_precision, ',', numeric_scale, ')')
+                  FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_invoice_request_order'
+                   AND column_name = 'invoiced_amount'
+                """, String.class);
+        assertEquals("decimal(12,2)", amountType);
+    }
+
+    @Test
+    void v8DistExtensionColumnsAndIndexesExist() {
+        Integer orderCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_order'
+                   AND column_name = 'after_sale_expire_at' AND is_nullable = 'YES'
+                """, Integer.class);
+        assertEquals(1, orderCol, "V8 biz_order.after_sale_expire_at 缺失");
+        Integer withdrawCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_commission_withdraw'
+                   AND column_name = 'payout_voucher_no'
+                """, Integer.class);
+        assertEquals(1, withdrawCol, "V8 biz_commission_withdraw.payout_voucher_no 缺失");
+        Integer indexes = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE()
+                   AND ((table_name = 'biz_order' AND index_name = 'idx_order_after_sale_expire')
+                     OR (table_name = 'biz_dist_commission_ledger'
+                         AND index_name = 'idx_commission_ledger_unlock'))
+                """, Integer.class);
+        assertEquals(2, indexes, "V8 索引缺失");
+    }
+
+    @Test
+    void v7ReturnExtensionColumnsAndIndexesExist() {
+        Integer returnCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_order'
+                   AND column_name IN ('gift_refund_mode', 'manual_refund_voucher_no')
+                """, Integer.class);
+        assertEquals(2, returnCols, "V7 biz_return_order 扩展列缺失");
+        Integer itemCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_item'
+                   AND column_name = 'refund_deduct_type'
+                """, Integer.class);
+        assertEquals(1, itemCol, "V7 biz_return_item.refund_deduct_type 缺失");
+        Integer debtCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_gift_debt'
+                   AND column_name = 'operator_id'
+                """, Integer.class);
+        assertEquals(1, debtCol, "V7 biz_return_gift_debt.operator_id 缺失");
+        Integer indexCount = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_return_order'
+                   AND index_name = 'idx_return_order_order_status'
+                """, Integer.class);
+        assertEquals(1, indexCount, "V7 idx_return_order_order_status 缺失");
+    }
+
+    @Test
+    void v6CreditExtensionColumnsAndIndexesExist() {
+        Integer billOrderCol = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_credit_bill_order'
+                   AND column_name = 'is_paid_off' AND is_nullable = 'NO' AND column_default = '0'
+                   AND data_type = 'tinyint'
+                """, Integer.class);
+        assertEquals(1, billOrderCol, "V6 biz_credit_bill_order.is_paid_off 缺失或定义不符");
+
+        Integer repaymentCols = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_credit_repayment'
+                   AND column_name IN ('payment_id', 'reject_reason', 'verify_by', 'verify_time')
+                """, Integer.class);
+        assertEquals(4, repaymentCols, "V6 biz_credit_repayment 扩展列缺失");
+
+        Integer indexes = jdbcTemplate.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE()
+                   AND ((table_name = 'biz_credit_bill_order' AND index_name = 'idx_bill_order_bill_paid')
+                     OR (table_name = 'biz_credit_repayment'
+                         AND index_name IN ('idx_repayment_payment', 'idx_repayment_store_status',
+                                            'uk_repayment_request_no')))
+                """, Integer.class);
+        assertEquals(4, indexes, "V6 索引缺失");
+
+        Integer requestNoUnique = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_credit_repayment'
+                   AND index_name = 'uk_repayment_request_no' AND non_unique = 0
+                """, Integer.class);
+        assertEquals(1, requestNoUnique, "biz_credit_repayment.request_no 唯一索引缺失");
     }
 
     @Test
@@ -154,7 +342,7 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
 
     @Test
     void allBusinessTablesCreated() {
-        assertEquals(49, EXPECTED_BUSINESS_TABLES.size(), "契约表数量应为 49");
+        assertEquals(51, EXPECTED_BUSINESS_TABLES.size(), "契约表数量应为 51");
 
         List<String> actual = jdbcTemplate.queryForList(
                 "SELECT table_name FROM information_schema.tables "
@@ -164,8 +352,8 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         for (String table : EXPECTED_BUSINESS_TABLES) {
             assertTrue(actual.contains(table), "缺少表: " + table);
         }
-        // 49 张业务表 + 1 张 flyway_schema_history = 50
-        assertEquals(50, actual.size(), "实际表清单: " + actual);
+        // 51 张业务表 + 1 张 flyway_schema_history = 52
+        assertEquals(52, actual.size(), "实际表清单: " + actual);
     }
 
     @Test
@@ -273,7 +461,7 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
                    AND non_unique = 0
                    AND index_name <> 'PRIMARY'
                 """, Integer.class);
-        assertEquals(12, tablesWithUniqueIdempotentKey, "12 张含 idempotent_key 的表均须有唯一索引");
+        assertEquals(13, tablesWithUniqueIdempotentKey, "13 张含 idempotent_key 的表均须有唯一索引");
     }
 
     @Test

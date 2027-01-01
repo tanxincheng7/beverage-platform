@@ -31,7 +31,7 @@ class ArchitectureGuardTest {
     /** docs/02 §2.1 模块清单 */
     private static final List<String> BUSINESS_MODULES = List.of(
             "auth", "customer", "product", "warehouse", "order", "payment",
-            "credit", "dist", "sfa", "invoice", "job");
+            "credit", "dist", "sfa", "invoice", "export", "job");
 
     private static final String[] BUSINESS_PACKAGES = BUSINESS_MODULES.stream()
             .map(module -> "com.beverage.platform." + module + "..")
@@ -45,10 +45,13 @@ class ArchitectureGuardTest {
             Map.entry("warehouse", Set.of("product", "common")),
             Map.entry("order", Set.of("product", "warehouse", "customer", "common")),
             Map.entry("payment", Set.of("order", "common")),
-            Map.entry("credit", Set.of("order", "customer", "common")),
+            // Sprint 2 Task 2.1：credit 通过 payment.facade.CreditRepayPaymentFacade 发起 CREDIT_REPAY 线上还款支付（仅新增 credit -> payment，不放宽其他边界）
+            Map.entry("credit", Set.of("order", "customer", "payment", "common")),
             Map.entry("dist", Set.of("order", "credit", "common")),
             Map.entry("sfa", Set.of("customer", "product", "common")),
             Map.entry("invoice", Set.of("order", "common")),
+            // Sprint 2 Task 2.4：export 仅依赖 common（只读 JdbcTemplate 报表查询，不引用任何业务模块内部类）
+            Map.entry("export", Set.of("common")),
             // Task 1.6 M4 红队修复：job 调度器需要调用 payment.facade.PaymentCompensationFacade（仅新增 job -> payment，不放宽任何其他边界）
             Map.entry("job", Set.of("order", "credit", "dist", "customer", "payment", "common")));
 

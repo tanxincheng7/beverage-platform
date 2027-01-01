@@ -31,6 +31,7 @@ import com.beverage.platform.order.dto.OrderDetailVo;
 import com.beverage.platform.order.dto.ShipRequest;
 import com.beverage.platform.order.entity.Order;
 import com.beverage.platform.order.mapper.OrderMapper;
+import com.beverage.platform.order.mapper.ReturnOrderMapper;
 import com.beverage.platform.order.service.OrderCancelOutcome;
 import com.beverage.platform.order.service.OrderCancelService;
 import com.beverage.platform.order.service.OrderCancelTxProcessor;
@@ -76,7 +77,9 @@ class OrderSpiAbsenceUnitTest {
         when(creditProvider.getIfAvailable()).thenReturn(null);
 
         OrderFulfillmentService service = new OrderFulfillmentService(orderMapper, orderQueryService,
-                warehouseFacade, stockFacade, storeContextProvider, lastOrderUpdater, creditProvider, jdbcTemplate);
+                warehouseFacade, stockFacade, storeContextProvider, lastOrderUpdater, creditProvider,
+                mock(ObjectProvider.class),
+                mock(com.beverage.platform.customer.facade.StoreSnapshotFacade.class), jdbcTemplate);
 
         BizException ex = assertThrows(BizException.class,
                 () -> service.confirmCredit(1L, "token-1", "127.0.0.1"));
@@ -101,12 +104,13 @@ class OrderSpiAbsenceUnitTest {
         order.setStatus("PICKING");
         order.setVersion(0);
 
-        when(orderQueryService.requireOrder(2L)).thenReturn(order);
+        when(orderMapper.selectByIdForUpdate(2L)).thenReturn(order);
         when(creditProvider.getIfAvailable()).thenReturn(null);
 
         OrderFulfillmentService service = new OrderFulfillmentService(orderMapper, orderQueryService,
                 mock(WarehouseFacade.class), stockFacade, mock(StoreContextProvider.class),
-                mock(StoreLastOrderUpdater.class), creditProvider, mock(JdbcTemplate.class));
+                mock(StoreLastOrderUpdater.class), creditProvider, mock(ObjectProvider.class),
+                mock(com.beverage.platform.customer.facade.StoreSnapshotFacade.class), mock(JdbcTemplate.class));
 
         BizException ex = assertThrows(BizException.class,
                 () -> service.ship(2L, new ShipRequest(null, null, null), 9680L));
@@ -132,11 +136,13 @@ class OrderSpiAbsenceUnitTest {
         order.setStatus("PAID_WAIT_PICK");
         order.setVersion(0);
 
-        when(orderQueryService.requireOrder(3L)).thenReturn(order);
+        ReturnOrderMapper returnOrderMapper = mock(ReturnOrderMapper.class);
+        when(returnOrderMapper.selectCount(any())).thenReturn(0L);
+        when(orderMapper.selectByIdForUpdate(3L)).thenReturn(order);
         when(creditProvider.getIfAvailable()).thenReturn(null);
 
         OrderCancelTxProcessor processor = new OrderCancelTxProcessor(orderMapper, orderQueryService, stockFacade,
-                creditProvider);
+                creditProvider, returnOrderMapper);
 
         BizException ex = assertThrows(BizException.class, () -> processor.cancelByOwner(3L, 9301L, 9681L));
         assertEquals("COMMON_400_003", ex.getErrorCode().code());

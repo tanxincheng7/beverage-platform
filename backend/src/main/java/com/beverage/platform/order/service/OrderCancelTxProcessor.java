@@ -1,5 +1,6 @@
 package com.beverage.platform.order.service;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -8,11 +9,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.beverage.platform.common.enums.CancelType;
 import com.beverage.platform.common.enums.OfflineVerifyStatus;
 import com.beverage.platform.common.enums.OrderStatus;
 import com.beverage.platform.common.enums.PaymentChannel;
+import com.beverage.platform.common.enums.ReturnStatus;
 import com.beverage.platform.common.enums.SettlementType;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
@@ -20,8 +23,10 @@ import com.beverage.platform.common.spi.CreditOrderSpi;
 import com.beverage.platform.common.spi.OrderRefundRequest;
 import com.beverage.platform.order.entity.Order;
 import com.beverage.platform.order.entity.OrderItem;
+import com.beverage.platform.order.entity.ReturnOrder;
 import com.beverage.platform.order.error.OrderErrorCode;
 import com.beverage.platform.order.mapper.OrderMapper;
+import com.beverage.platform.order.mapper.ReturnOrderMapper;
 import com.beverage.platform.warehouse.facade.StockItem;
 import com.beverage.platform.warehouse.facade.WarehouseStockFacade;
 
@@ -36,20 +41,26 @@ public class OrderCancelTxProcessor {
     private final OrderQueryService orderQueryService;
     private final WarehouseStockFacade warehouseStockFacade;
     private final ObjectProvider<CreditOrderSpi> creditSpiProvider;
+    private final ReturnOrderMapper returnOrderMapper;
 
     public OrderCancelTxProcessor(OrderMapper orderMapper,
                                   OrderQueryService orderQueryService,
                                   WarehouseStockFacade warehouseStockFacade,
-                                  ObjectProvider<CreditOrderSpi> creditSpiProvider) {
+                                  ObjectProvider<CreditOrderSpi> creditSpiProvider,
+                                  ReturnOrderMapper returnOrderMapper) {
         this.orderMapper = orderMapper;
         this.orderQueryService = orderQueryService;
         this.warehouseStockFacade = warehouseStockFacade;
         this.creditSpiProvider = creditSpiProvider;
+        this.returnOrderMapper = returnOrderMapper;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderCancelOutcome cancelByOwner(long orderId, long currentStoreId, long ownerUserId) {
-        Order order = orderQueryService.requireOrder(orderId);
+        Order order = orderMapper.selectByIdForUpdate(orderId);
+        if (order == null) {
+            throw new BizException(OrderErrorCode.ORDER_NOT_FOUND);
+        }
         if (!order.getStoreId().equals(currentStoreId)) {
             throw new BizException(OrderErrorCode.ACCESS_DENIED);
         }
@@ -73,6 +84,17 @@ public class OrderCancelTxProcessor {
                 if (PaymentChannel.OFFLINE_TRANSFER.name().equals(order.getPayChannel())
                         && OfflineVerifyStatus.VERIFIED.name().equals(order.getOfflineVerifyStatus())) {
                     throw new BizException(OrderErrorCode.OFFLINE_VERIFIED_FORBIDDEN_CANCEL);
+                }
+                Long blockingReturns = returnOrderMapper.selectCount(new LambdaQueryWrapper<ReturnOrder>()
+                        .eq(ReturnOrder::getOrderId, orderId)
+                        .in(ReturnOrder::getStatus, ReturnStatus.PENDING.name(),
+                                ReturnStatus.APPROVED.name(), ReturnStatus.GOODS_RECEIVED.name(),
+                                ReturnStatus.COMPLETED.name()));
+                BigDecimal refunded = order.getRefundedAmount();
+                boolean hasRefunded = refunded != null && refunded.compareTo(BigDecimal.ZERO) > 0;
+                if (hasRefunded || (blockingReturns != null && blockingReturns > 0)) {
+                    throw new BizException(OrderErrorCode.STATUS_INVALID,
+                            "订单存在售后记录或已发生售后退款，暂不可自助取消，请走后台售后处理");
                 }
                 if (SettlementType.CREDIT.name().equals(order.getSettlementType())) {
                     CreditOrderSpi creditSpi = creditSpiProvider.getIfAvailable();

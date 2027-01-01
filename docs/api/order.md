@@ -32,7 +32,7 @@
 | `WAIT_PAY` / `WAIT_OWNER_CONFIRM` | 老板取消 / 超时关单 `cancelExpiredOrders` | `CANCELLED` | `cancel_type = USER_CANCEL / TIMEOUT_CANCEL`；释放锁定库存（主品+赠品）；不涉及资金退款；超时关单跳过 `OFFLINE_TRANSFER + WAIT_VERIFY`；**`OFFLINE_TRANSFER + WAIT_VERIFY` 待财务核销期间老板主动取消返回 `409 ORDER_409_001`**（待核销/核销后不可取消，财务驳回 `REJECTED` 后恢复可取消/可超时关单）；取消事务提交后经 `OrderPaymentCancellationHook` 尽力调用渠道 `closeOrder`，若客户仍用既有 prepay 完成支付则由 payment 自动原路退款（订单保持 `CANCELLED`） |
 | `WAIT_OWNER_CONFIRM` | 老板拒绝（同取消接口） | `CANCELLED` | 释放锁定库存 |
 | `PAID_WAIT_PICK` | 仓库开始配货 `POST /api/v1/admin/orders/{id}/start-picking` | `PICKING` | CAS `WHERE status='PAID_WAIT_PICK' AND version=?`，写 `pick_time`/`pick_by`；同操作人重复点击已 `PICKING` 幂等返回 |
-| `PAID_WAIT_PICK` | 老板自助秒退 `POST /api/v1/store/orders/{id}/cancel`（仅 `OWNER`） | 线上支付 → `REFUNDING`；赊销 → `CANCELLED` | `OFFLINE_TRANSFER + VERIFIED` → `409 ORDER_409_003` 硬拦截；线上支付事务内释放锁定库存并**事务外**调用 `OrderRefundTriggerSpi`（无实现则保持 `REFUNDING` 待退款，**禁止自动回滚成 `PAID_WAIT_PICK`/`PICKING`**）；赊销事务内释放库存 + `CreditOrderSpi.releaseFrozen`（无需资金退款） |
+| `PAID_WAIT_PICK` | 老板自助秒退 `POST /api/v1/store/orders/{id}/cancel`（仅 `OWNER`） | 线上支付 → `REFUNDING`；赊销 → `CANCELLED` | 存在 `PENDING/APPROVED/GOODS_RECEIVED` 在途售后退货单 → `409 ORDER_409_001` 拦截；`OFFLINE_TRANSFER + VERIFIED` → `409 ORDER_409_003` 硬拦截；线上支付事务内释放锁定库存并**事务外**调用 `OrderRefundTriggerSpi`（无实现则保持 `REFUNDING` 待退款，**禁止自动回滚成 `PAID_WAIT_PICK`/`PICKING`**）；赊销事务内释放库存 + `CreditOrderSpi.releaseFrozen`（无需资金退款） |
 | `PAID_WAIT_PICK` | 人工改派换仓 `POST /api/v1/admin/orders/{id}/reassign-warehouse` | `PAID_WAIT_PICK` | `reassign_seq + 1` 生成唯一 `bizNo=orderNo:reassign:{seq}`；`WarehouseStockFacade.reassignOrderStock` 释放原仓锁定 + 新仓锁库（任一不足整体回滚）；更新 `warehouse_id` |
 | `PICKING` | 出库发货 `POST /api/v1/admin/orders/{id}/ship` | `SHIPPED` | 校验配送信息；`deductOutStocks`（主品+赠品）；写 `shipped_time`、`auto_receive_at=shipped_at+auto_receive_days`、物流/司机字段；赊销单调用 `CreditOrderSpi.onOrderShipped` |
 | `SHIPPED` | 门店确认收货 `POST /api/v1/store/orders/{id}/confirm-receive` | `RECEIVED` | 写 `received_time` |
@@ -49,9 +49,9 @@
 | 接口 | 实现方 | 用途 |
 |---|---|---|
 | `StoreLastOrderUpdater.updateLastOrderAt(storeId, orderTime)` | `customer`（`StoreLastOrderUpdaterImpl`） | 支付成功/赊销确认后更新 `biz_store.last_order_at`（仅当大于原值），供 90 天公海判断 |
-| `CreditOrderSpi`（`freezeForConfirm` / `releaseFrozen` / `onOrderShipped`） | Sprint 2 `credit` 模块；**当前无默认放行实现** | 赊销确认时二次校验 `status=='NORMAL'` 且可用额度足额并原子冻结，返回 `CreditFreezeResult(creditAccountId, frozenAmount)`；取消时释放冻结；出库时按 `shipped_at` 切账。order 通过 `ObjectProvider` 获取：**无实现时赊销确认直接抛 `COMMON_400_003`（暂不支持该操作），严禁静默伪造通过** |
+| `CreditOrderSpi`（`freezeForConfirm` / `releaseFrozen` / `onOrderShipped`） | Sprint 2 `credit` 模块真实实现（`CreditOrderSpiImpl`，契约见 `docs/api/credit.md` §5） | 赊销确认时事务内锁账户并重新执行逾期判定（统一 DB SQL），二次校验 `status=='NORMAL'` 且可用额度足额并条件 CAS 冻结，返回 `CreditFreezeResult(creditAccountId, frozenAmount)`；取消时释放冻结（幂等）；出库时冻结转欠款并按 `shipped_at` 切账生成/归集月结账单与绑定订单。order 通过 `ObjectProvider` 获取：**无实现时 fail-closed 抛 `COMMON_400_003`，严禁静默伪造通过**（纯单元测试 `OrderSpiAbsenceUnitTest` 覆盖） |
 | `OrderPaymentCancellationHook.onOrderCancelled(orderId)` | Task 1.5 `payment` 模块 | 订单取消事务提交后调用，尽力对仍 `PAYING` 的线上支付单调用渠道 `closeOrder`；严禁在事务内调用，迟到支付由 payment 自动原路退款 |
-| `OrderRefundTriggerSpi.triggerRefund(OrderRefundRequest)` | Task 1.5 `payment` 模块 | 线上支付订单在 `PAID_WAIT_PICK` 自助秒退后，事务提交后触发原路退款；无实现时订单保持 `REFUNDING` 待退款。**禁止在事务内发起任何 HTTP 调用** |
+| `OrderRefundTriggerSpi.triggerRefund(OrderRefundRequest)` + `resolvePaidPaymentId(orderId, payChannel)` | Task 1.5 `payment` 模块 | 线上支付订单在 `PAID_WAIT_PICK` 自助秒退后，事务提交后触发原路退款；无实现时订单保持 `REFUNDING` 待退款。Sprint 2 Task 2.2 扩展 `OrderRefundRequest`（可选 `paymentId/returnId/bizType/idempotentKey`）供售后退货/破损理赔复用，并新增 `resolvePaidPaymentId` 供 order 显式解析原支付单ID。**禁止在事务内发起任何 HTTP 调用** |
 | `StoreOwnershipProvider.getSalesmanId(storeId)` | `customer`（`StoreOwnershipProviderImpl`） | 模式 A 代下单校验门店归属当前业务员 |
 | `ProductSkuQueryFacade`（扩展最小只读） | `product`（`ProductSkuQueryFacadeImpl`） | `getSkuBasic(skuId)` 商品基础快照；`isAreaAllowed(skuId, provinceCode, cityCode)` 区域可售判定（供购物车/再来一单过滤） |
 
@@ -63,6 +63,7 @@
 - `void markOfflineVerified(Long orderId, Long operatorId)` — 仅 `WAIT_PAY` 且 `offline_verify_status=WAIT_VERIFY`；CAS → `PAID_WAIT_PICK`，写 `offline_verify_status=VERIFIED/offline_verify_time/offline_verify_by/pay_time/paid_amount`，更新 `last_order_at`。
 - `void markRefundCompleted(Long orderId, BigDecimal refundAmount)` — 仅 `REFUNDING`；CAS → `REFUNDED`，写 `refunded_amount`。
 - `void markOfflineRejected(Long orderId)` — Task 1.5 追加：仅 `WAIT_PAY` 且 `offline_verify_status=WAIT_VERIFY`；CAS 置 `offline_verify_status=REJECTED`（订单仍为 `WAIT_PAY`，可重新提交回单或改用线上支付，恢复可被超时关单/主动取消处理）。
+- `void bindCreditBill(Long orderId, Long billId, String billMonth)` — Sprint 2 Task 2.1 追加：赊销出库切账后绑定订单所属月结账单（仅 `bill_id IS NULL` 时 CAS 写入；同账单重复调用幂等，已绑定其他账单 → `409 ORDER_409_001`）。
 
 ## 3. 购物车（Redis Hash `cart:{storeId}`，TTL 30 天，归属取服务端当前门店，忽略任何请求中 storeId）
 
@@ -132,16 +133,17 @@
 - `GET /api/v1/admin/orders/{id}` — 详情（含明细，后台角色可看全部）。
 - `POST /api/v1/admin/orders/{id}/start-picking` — 仅 `PAID_WAIT_PICK`；CAS `status='PICKING', pick_time=now, pick_by=operator, version=version+1 WHERE id=? AND status='PAID_WAIT_PICK' AND version=?`；同操作人重复点击且已 `PICKING` → 幂等返回当前订单；已被他人配货/状态变化 → `409 ORDER_409_001`。
 - `POST /api/v1/admin/orders/{id}/reassign-warehouse` — 请求体 `{ "warehouseId": 7002 }`：
-  - 仅 `PAID_WAIT_PICK`（否则 `ORDER_409_001`）；目标仓须存在且未停用（`WAREHOUSE_404_001`）；目标仓与原仓相同 → `422 WAREHOUSE_422_002`；
-  - 事务内：`reassign_seq = reassign_seq + 1`，`bizNo = orderNo + ":reassign:" + reassign_seq`；调用 `WarehouseStockFacade.reassignOrderStock(原仓, 新仓, 全部明细(主品+赠品), bizNo, operator)`；成功后更新 `biz_order.warehouse_id`、`version+1`；任一步失败整体回滚（库存与 `warehouse_id` 不变，`reassign_seq` 回滚）。
+  - 仅 `PAID_WAIT_PICK`（否则 `ORDER_409_001`）；存在在途售后单（`PENDING/APPROVED/GOODS_RECEIVED`）→ `409 ORDER_409_001`；目标仓须存在且未停用（`WAREHOUSE_404_001`）；目标仓与原仓相同 → `422 WAREHOUSE_422_002`；
+  - 事务内先 `SELECT ... FOR UPDATE` 锁订单行：`reassign_seq = reassign_seq + 1`，`bizNo = orderNo + ":reassign:" + reassign_seq`；调用 `WarehouseStockFacade.reassignOrderStock(原仓, 新仓, 剩余可发明细(主品+赠品按 qty - refunded_qty 合并), bizNo, operator)`；成功后更新 `biz_order.warehouse_id`、`version+1`；任一步失败整体回滚（库存与 `warehouse_id` 不变，`reassign_seq` 回滚）。
 - `POST /api/v1/admin/orders/{id}/ship` — 请求体 `{ "logisticsNo": "...", "driverName": "...", "driverPlate": "..." }`（均可选，按配送方式校验）：
   - 仅 `PICKING`（否则 `ORDER_409_001`）；
   - `THIRD_PARTY_LOGISTICS` 必须提供 `logisticsNo`，否则 `422 ORDER_422_003`；`OWN_DELIVERY` 可填写司机/车牌；`STORE_PICKUP` 无需物流单号；
   - CAS `PICKING → SHIPPED`，`shipped_at=now`，`auto_receive_at = shipped_at + auto_receive_days`（读 `sys_config.auto_receive_days`，默认 15），写物流/司机字段；
-  - 同事务调用 `WarehouseStockFacade.deductOutStocks(warehouseId, 全部明细, orderNo, operator)`（主品+赠品）；失败整体回滚；
-  - 若 `settlement_type=CREDIT`：调用 `CreditOrderSpi.onOrderShipped(orderId, storeId, totalAmount, shippedAt)`（SPI 缺失 → `COMMON_400_003` 回滚）。
+  - 同事务调用 `WarehouseStockFacade.deductOutStocks(warehouseId, 剩余可发明细(主品+赠品按 qty - refunded_qty 合并), orderNo, operator)`（未出库已退数量不再扣减，锁定库存已由售后退款释放）；剩余可发数量为 0 且有发货仓 → `409 ORDER_409_001`；失败整体回滚；
+  - 若 `settlement_type=CREDIT`：调用 `CreditOrderSpi.onOrderShipped(orderId, storeId, totalAmount, shippedAt)`（SPI 缺失 → `COMMON_400_003` 回滚）；
+  - 佣金出库事件（`OrderShippedCommissionHook.onOrderShipped`）仅携带实际出库主品行：排除赠品行与剩余可发箱数 `<= 0` 的行，`qty = qty - refunded_qty`，`lineAmount = round(line_amount * shippedQty / qty, 2, HALF_UP)`，事件 `goodsAmount` 为实际出库主品行金额之和，并透传 `preShipReturnedMain`（出库前已完结未出库主品退货净额 = 原行金额 - 实际出库行金额）供佣金按比例追回对齐（未出库已退箱数不多计佣金）。
 - `GET /api/v1/admin/orders/{id}/delivery-slip` — 三联送货单数据（`241mm × 140mm` 模板）：仅 `PICKING`/`SHIPPED` 可打印，原子 `UPDATE biz_order SET print_count = print_count + 1 WHERE id=? AND status IN ('PICKING','SHIPPED')`（`affected==1` 否则 `ORDER_409_001`）；
-  - 响应 `data`：`DeliverySlipVo { orderId, orderNo, printCount, printedAt, storeName, receiverName, receiverPhone, receiverAddress, deliveryType, warehouseId, warehouseName, items: [DeliverySlipItemVo { itemType, skuName, spec, qty, unitPrice, lineAmount }], goodsAmount, freightAmount, giftRefAmount, totalAmount, salesmanId, driverName, driverPlate, logisticsNo, remark, shippedAt }`（赠品行 `itemType=GIFT, unitPrice="0.00", lineAmount="0.00"`）。
+  - 响应 `data`：`DeliverySlipVo { orderId, orderNo, printCount, printedAt, storeName, receiverName, receiverPhone, receiverAddress, deliveryType, warehouseId, warehouseName, items: [DeliverySlipItemVo { itemType, skuName, spec, qty, unitPrice, lineAmount }], goodsAmount, freightAmount, giftRefAmount, totalAmount, salesmanId, driverName, driverPlate, logisticsNo, remark, shippedAt }`（仅主品行按实际可发折算：`qty = qty - refunded_qty`、`lineAmount` 按比例重算；赠品行 `itemType=GIFT, unitPrice="0.00", lineAmount="0.00"` 且 `qty` 保持原发货数量，不受出库后 `RETURN_GIFT` 归还影响；头金额按展示行重算：`goodsAmount` = 展示主品行金额之和、`giftRefAmount` = 展示赠品行参考正价 `gift_ref_price × qty` 之和、`totalAmount = goodsAmount + freightAmount`，保证明细行合计与头金额一致）。
 - `POST /api/v1/admin/orders/{id}/confirm-delivery` — 请求体 `{ "deliveryProofUrl": "..." }`：仅 `OWN_DELIVERY` 且 `SHIPPED`；`deliveryProofUrl` 必填否则 `ORDER_422_003`；CAS → `RECEIVED` 写 `received_time`、`delivery_proof_url`。
 
 ## 6. 定时维护服务（供后续 `job` 调度）

@@ -20,6 +20,10 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     @BeforeEach
     void cleanOrderFixtures() {
+        cleanCreditFixtures();
+        cleanReturnFixtures();
+        cleanDistFixtures();
+        cleanSfaInvoiceFixtures();
         jdbcTemplate.update("DELETE FROM biz_refund_record");
         jdbcTemplate.update("DELETE FROM biz_payment_record");
         jdbcTemplate.update("DELETE FROM biz_notify_log");
@@ -55,6 +59,10 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     @AfterEach
     void cleanOrderRowsAfterEach() {
+        cleanCreditFixtures();
+        cleanReturnFixtures();
+        cleanDistFixtures();
+        cleanSfaInvoiceFixtures();
         jdbcTemplate.update("DELETE FROM biz_refund_record");
         jdbcTemplate.update("DELETE FROM biz_payment_record");
         jdbcTemplate.update("DELETE FROM biz_notify_log");
@@ -72,6 +80,44 @@ public abstract class OrderIntegrationTestSupport extends WarehouseIntegrationTe
 
     protected BigDecimal bd(String value) {
         return new BigDecimal(value);
+    }
+
+    /** 清理售后/退货全部测试数据与退货完成钩子记录（须在订单/明细删除前执行） */
+    protected void cleanReturnFixtures() {
+        jdbcTemplate.update("DELETE FROM biz_return_gift_debt");
+        jdbcTemplate.update("DELETE FROM biz_return_gift_deduct");
+        jdbcTemplate.update("DELETE FROM biz_return_item");
+        jdbcTemplate.update("DELETE FROM biz_return_order");
+        com.beverage.platform.testsupport.TestOrderReturnCompletedHookRecorder.reset();
+    }
+
+    /** 清理赊销/预存全部测试数据与测试钩子记录（集成测试串行共享单库） */
+    protected void cleanCreditFixtures() {
+        jdbcTemplate.update("DELETE FROM biz_credit_ledger");
+        jdbcTemplate.update("DELETE FROM biz_credit_bill_order");
+        jdbcTemplate.update("DELETE FROM biz_credit_bill");
+        jdbcTemplate.update("DELETE FROM biz_credit_repayment");
+        jdbcTemplate.update("DELETE FROM biz_credit_account");
+        jdbcTemplate.update("DELETE FROM biz_prepay_ledger");
+        jdbcTemplate.update("DELETE FROM biz_prepay_account");
+        com.beverage.platform.testsupport.TestCreditBillSettledHookRecorder.reset();
+    }
+
+    protected void cleanSfaInvoiceFixtures() {
+        jdbcTemplate.update("DELETE FROM biz_visit_log");
+        jdbcTemplate.update("DELETE FROM biz_store_coordinate_submit");
+        jdbcTemplate.update("DELETE FROM biz_invoice_request_order");
+        jdbcTemplate.update("DELETE FROM biz_invoice_request");
+        jdbcTemplate.update("DELETE FROM biz_invoice_title");
+    }
+
+    /** 清理分销/佣金/提现全部测试数据 */
+    protected void cleanDistFixtures() {
+        jdbcTemplate.update("DELETE FROM biz_dist_commission_ledger");
+        jdbcTemplate.update("DELETE FROM biz_commission_withdraw");
+        jdbcTemplate.update("DELETE FROM biz_commission_account");
+        jdbcTemplate.update("DELETE FROM biz_dist_commission_rule");
+        jdbcTemplate.update("DELETE FROM biz_dist_relation");
     }
 
     /** 创建并绑定为 OWNER 的门店（store_name 以 IT- 开头由父清理回收） */
