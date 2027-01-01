@@ -68,6 +68,18 @@ public class LocalDiskObjectStorageImpl implements ObjectStorageSpi {
         }
     }
 
+    @Override
+    public void deleteObject(String key) {
+        Path target = resolveSafe(key);
+        try {
+            // 文件不存在视为幂等成功
+            Files.deleteIfExists(target);
+        } catch (IOException e) {
+            log.error("object storage delete failed key={}", key, e);
+            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "文件删除失败");
+        }
+    }
+
     private Path resolveSafe(String key) {
         String normalized = normalizeKey(key);
         Path target = rootDir.resolve(normalized).normalize();

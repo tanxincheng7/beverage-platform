@@ -151,6 +151,7 @@
 **InvoiceType**：`NORMAL`（电子普通发票）、`SPECIAL`（增值税专用发票）
 > **V9 增量（Sprint 2 Task 2.4，纯追加，不改 V1~V8）**：新增 `biz_store_coordinate_submit`（门店首次坐标提报审核，状态 `PENDING`/`APPROVED`/`REJECTED`）、`biz_invoice_request_order`（开票申请-订单关联，`order_id` 唯一防重复开票，`invoiced_amount DECIMAL(12,2)`）、`biz_invoice_request.reject_reason VARCHAR(255)`；`biz_visit_log` 复用 V1 既有列不新增列。详见 `docs/api/sfa.md §0` 与 `docs/api/invoice-and-export.md §0`。
 > **V10 增量（Sprint 2 红队修复，纯追加，不改 V1~V9）**：`biz_dist_relation.ancestor_path` 由 `VARCHAR(512)` 扩为 `VARCHAR(2048) NOT NULL`（不限深度组织树防路径溢出；应用层 `createNode`/`reparent` 前置校验超长抛 `422 DIST_422_003`）。`ancestor_path` 由应用层创建/迁移时显式赋值，不依赖 DDL `DEFAULT`。
+> **V11 增量（Sprint 2 封板前 M4 修复，纯追加，不改 V1~V10）**：`biz_invoice_request` 新增 `title_snapshot JSON NULL`（提交时抬头完整快照）、`red_invoice_no VARCHAR(64) NULL`（红字发票号）及唯一索引 `uk_invoice_no (invoice_no)`、`uk_red_invoice_no (red_invoice_no)`；蓝票/红字发票号重复均复用 `409 INVOICE_409_001`。
 
 ### 2.7 系统配置键（`sys_config.config_key`，V1 种子值）
 

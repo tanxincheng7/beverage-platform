@@ -6,6 +6,7 @@ import java.util.List;
 import com.beverage.platform.invoice.dto.InvoiceRequestVo;
 import com.beverage.platform.invoice.entity.InvoiceRequest;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** 开票申请视图装配工具 */
@@ -26,6 +27,14 @@ final class InvoiceServiceImplSupport {
                 ids = new ArrayList<>();
             }
         }
-        return InvoiceRequestVo.from(r, ids);
+        JsonNode titleSnapshot = null;
+        if (r.getTitleSnapshot() != null && !r.getTitleSnapshot().isBlank()) {
+            try {
+                titleSnapshot = jsonMapper.readTree(r.getTitleSnapshot());
+            } catch (RuntimeException ignored) {
+                titleSnapshot = null;
+            }
+        }
+        return InvoiceRequestVo.from(r, ids, titleSnapshot);
     }
 }
