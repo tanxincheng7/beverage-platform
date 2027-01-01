@@ -29,8 +29,10 @@ class ReturnAuthAndPermissionIntegrationTest extends ReturnIntegrationTestSuppor
         String staffToken = loginAndGetToken("13900009683");
         String adminToken = adminToken();
         String financeToken = financeToken();
+        String whToken = loginAndGetToken("13900009680");
 
         long orderId = createOfflineVerifiedOrder(ownerToken, financeToken, SKU, 2);
+        shipOrder(orderId, whToken);
         long itemId = orderItemId(orderId, "NORMAL");
         HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]",
                 returnItemsJson(itemId, 1));
@@ -99,6 +101,7 @@ class ReturnAuthAndPermissionIntegrationTest extends ReturnIntegrationTestSuppor
         String financeToken = financeToken();
 
         long orderId = createOfflineVerifiedOrder(ownerToken, financeToken, SKU, 2);
+        shipOrder(orderId, whToken);
         long itemId = orderItemId(orderId, "NORMAL");
         HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]",
                 returnItemsJson(itemId, 1));
@@ -163,8 +166,8 @@ class ReturnAuthAndPermissionIntegrationTest extends ReturnIntegrationTestSuppor
 
         long orderId = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
         long itemId = orderItemId(orderId, "NORMAL");
-        HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]",
-                returnItemsJson(itemId, 1));
+        HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "DAMAGE_REFUND", null,
+                evidenceJson("https://example.com/damage-cancel.jpg"), returnItemsJson(itemId, 1));
         assertEquals(200, submitted.statusCode(), submitted.body());
         long returnId = parse(submitted.body()).path("data").path("id").asLong();
 
@@ -187,8 +190,8 @@ class ReturnAuthAndPermissionIntegrationTest extends ReturnIntegrationTestSuppor
         // 退货 PENDING 期间订单被置为 CANCELLED（模拟异常/外部状态）：审核通过入口重新校验订单状态 → 409 RETURN_409_001
         long orderId2 = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
         long itemId2 = orderItemId(orderId2, "NORMAL");
-        HttpResponse<String> submitted2 = submitReturn(ownerToken, orderId2, "RETURN_GOODS", null, "[]",
-                returnItemsJson(itemId2, 1));
+        HttpResponse<String> submitted2 = submitReturn(ownerToken, orderId2, "DAMAGE_REFUND", null,
+                evidenceJson("https://example.com/damage-cancel2.jpg"), returnItemsJson(itemId2, 1));
         assertEquals(200, submitted2.statusCode(), submitted2.body());
         long returnId2 = parse(submitted2.body()).path("data").path("id").asLong();
         jdbcTemplate.update("UPDATE biz_order SET status = 'CANCELLED' WHERE id = ?", orderId2);
@@ -208,6 +211,7 @@ class ReturnAuthAndPermissionIntegrationTest extends ReturnIntegrationTestSuppor
         long orderId = 76099L;
         seedReturnOrder(orderId, "ORD-HOOK-76099", "PAID_WAIT_PICK", "CASH", "WECHAT_JSAPI", "NOT_REQUIRED",
                 "0.00", "0.00", "0.00", "0.00");
+        jdbcTemplate.update("UPDATE biz_order SET warehouse_id = NULL WHERE id = ?", orderId);
         seedReturnOrderItem(82099L, orderId, "NORMAL", SKU, "0元测试饮料", 1, "0.00", "0.00", null, null);
         HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "DAMAGE_REFUND", null,
                 evidenceJson("https://example.com/hook.jpg"), returnItemsJson(82099L, 1));

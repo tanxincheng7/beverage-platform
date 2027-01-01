@@ -14,7 +14,8 @@ public enum DistErrorCode implements ErrorCode {
     BALANCE_INSUFFICIENT("DIST_409_004", "可提现佣金余额不足", 409),
     CLAWBACK_PENDING("DIST_409_005", "存在待处理退货冲销，暂不可打款", 409),
     LEVEL_EXCEEDS_HARD_CAP("DIST_422_001", "佣金层级超过硬上限 MAX_COMMISSION_LEVEL=2", 422),
-    SELF_PURCHASE_FORBIDDEN("DIST_422_002", "禁用自购返佣（下单人不得为佣金受益人本人）", 422);
+    SELF_PURCHASE_FORBIDDEN("DIST_422_002", "禁用自购返佣（下单人不得为佣金受益人本人）", 422),
+    RELATION_PATH_TOO_LONG("DIST_422_003", "组织树路径长度超过上限 2048", 422);
 
     private final String code;
     private final String message;

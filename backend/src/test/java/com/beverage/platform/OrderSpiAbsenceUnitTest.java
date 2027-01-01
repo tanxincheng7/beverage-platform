@@ -104,7 +104,7 @@ class OrderSpiAbsenceUnitTest {
         order.setStatus("PICKING");
         order.setVersion(0);
 
-        when(orderQueryService.requireOrder(2L)).thenReturn(order);
+        when(orderMapper.selectByIdForUpdate(2L)).thenReturn(order);
         when(creditProvider.getIfAvailable()).thenReturn(null);
 
         OrderFulfillmentService service = new OrderFulfillmentService(orderMapper, orderQueryService,

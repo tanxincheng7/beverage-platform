@@ -26,6 +26,7 @@ import com.beverage.platform.invoice.service.InvoiceTitleService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 
 @Tag(name = "Store Invoice 门店发票抬头与开票申请")
 @RestController
@@ -54,7 +55,7 @@ public class StoreInvoiceController {
     @Operation(summary = "新增发票抬头（仅 OWNER）")
     @RequireStoreOwner
     @PostMapping("/invoice-titles")
-    public ApiResult<InvoiceTitleVo> createTitle(@RequestBody(required = false) InvoiceTitleRequest request) {
+    public ApiResult<InvoiceTitleVo> createTitle(@Valid @RequestBody(required = false) InvoiceTitleRequest request) {
         StoreContext ctx = storeContextProvider.currentStoreContext();
         return ApiResult.ok(titleService.create(ctx.userId(), ctx.currentStoreId(), request));
     }
@@ -63,7 +64,7 @@ public class StoreInvoiceController {
     @RequireStoreOwner
     @PutMapping("/invoice-titles/{id}")
     public ApiResult<InvoiceTitleVo> updateTitle(@PathVariable Long id,
-                                                 @RequestBody(required = false) InvoiceTitleRequest request) {
+                                                 @Valid @RequestBody(required = false) InvoiceTitleRequest request) {
         StoreContext ctx = storeContextProvider.currentStoreContext();
         return ApiResult.ok(titleService.update(ctx.userId(), ctx.currentStoreId(), id, request));
     }
@@ -79,7 +80,8 @@ public class StoreInvoiceController {
     @Operation(summary = "提交开票申请（仅 OWNER；后端重算可开票金额）")
     @RequireStoreOwner
     @PostMapping("/invoice-requests")
-    public ApiResult<InvoiceRequestVo> submitRequest(@RequestBody(required = false) InvoiceRequestCreateRequest request) {
+    public ApiResult<InvoiceRequestVo> submitRequest(
+            @Valid @RequestBody(required = false) InvoiceRequestCreateRequest request) {
         StoreContext ctx = storeContextProvider.currentStoreContext();
         return ApiResult.ok(requestService.submit(ctx.userId(), ctx.currentStoreId(), request));
     }

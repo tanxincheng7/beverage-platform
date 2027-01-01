@@ -25,7 +25,8 @@
 
 - 合规文案统一为“推广奖励 / 业务提成”，禁止“拉人头/入门费/囤货返利”等表述。
 - 银行卡号仅持久化脱敏值（前 4 后 4 掩码，如 `6222********1234`），接口不返回完整卡号，日志不打印任何卡号/手机号/密钥。
-- 错误码全部复用 `docs/03-ENUMS-AND-ERRORS.md` DIST 段（`DIST_404_001`、`DIST_409_001`~`005`、`DIST_422_001`、`DIST_422_002`），不新增错误码。
+- 错误码全部复用 `docs/03-ENUMS-AND-ERRORS.md` DIST 段（`DIST_404_001`、`DIST_409_001`~`005`、`DIST_422_001`、`DIST_422_002`、`DIST_422_003`）。
+- **V10 增量（Sprint 2 红队修复）**：`biz_dist_relation.ancestor_path` 扩为 `VARCHAR(2048) NOT NULL`；`createNode`/`reparent` 前置校验目标路径长度 <=2048，超长抛 `422 DIST_422_003`（不再落到 SQL 500）。
 
 ## 2. 物化路径组织树（`biz_dist_relation`）
 
@@ -123,7 +124,7 @@
 - 严格按原 EARN 流水快照 `clawback_policy`（不读退货时当前配置）：
   - `PROPORTIONAL`：
     - 若 `fullOrderReturn=true`：`target = earn.commission_amount`（整单全退取剩余全额 `claw = remaining`，零误差）；
-    - 否则 `cumulativeReturnMain = Σ(该订单其他 COMPLETED 退货 goods_refund_amount) + event.returnMainAmount`；`target = min(earn.commission_amount, round(earn.commission_amount × cumulativeReturnMain / orderMainPaidAmount, 2, HALF_UP))`；`claw = max(0, target - alreadyClawed) = min(..., remaining)`（`orderMainPaidAmount <= 0` 时 target=0）。
+    - 否则 `cumulativeReturnMain = Σ(该订单其他 COMPLETED 退货 goods_refund_amount) + event.returnMainAmount`；新流水若 `rule_snapshot` 含 `commissionBaseGoodsAmount`（实际出库主品净额）与 `preShipReturnedMain`（出库前已完结未出库主品退货净额）：分母用 `commissionBaseGoodsAmount`、分子用 `max(0, cumulativeReturnMain - preShipReturnedMain)`，分子 `>= commissionBaseGoodsAmount` 时直接 `claw = remaining` 封顶防 1 分漂移；旧流水缺该快照字段时回退原 `orderMainPaidAmount` 与 `cumulativeReturnMain`（`orderMainPaidAmount <= 0` 或基数 `<= 0` 时 target=0）；`target = min(earn.commission_amount, round(earn.commission_amount × 分子 / 分母, 2, HALF_UP))`；`claw = max(0, target - alreadyClawed) = min(..., remaining)`。
   - `FULL_ORDER`：`claw = remaining`（任意部分退货也一次性扣回剩余全额）。
 - `claw <= 0` 不落流水；否则插入负数 `REVERSAL` 流水：`entry_type='REVERSAL'`、`commission_amount = -claw`、`status='REVERSAL'`、`related_ledger_id = earn.id`、`return_id = returnId`、`order_id/order_no/store_id/buyer_user_id/level/clawback_policy/after_sale_expire_at` 继承原 EARN、`idempotent_key='commission:reversal:{returnId}:{earnLedgerId}'`；**EARN 原行金额永不改写**。
 - 状态分流：
@@ -150,12 +151,15 @@
   - `POST /api/v1/admin/dist/withdraws/{id}/reject`：`{ reason }`（`@NotBlank`，空白 `400`）；锁提现单 `FOR UPDATE`：`REJECTED` 幂等返回既有；非 `PENDING_REVIEW` → `409 DIST_409_003`；锁账户行条件 `available_balance += amount, frozen_withdraw_amount -= amount, version+=1`（`frozen_withdraw_amount >= amount` 校验）→ 置 `REJECTED`、`review_by/review_time/review_remark`。
   - `POST /api/v1/admin/dist/withdraws/{id}/pay`：`{ receiptUrl?, payoutVoucherNo?, remark? }`，`receiptUrl` 与 `payoutVoucherNo` 至少一项非空（否则 `400 COMMON_400_001`）；锁提现单 `FOR UPDATE`：`PAID` 幂等返回既有（不重复出款/不重复写 PAYOUT）；非 `PENDING_REVIEW` → `409 DIST_409_003`；
     统一锁顺序为「提现单 → 该用户 `AVAILABLE` EARN 流水 → 佣金账户」（与退货追回「流水 → 账户」一致，避免死锁）：锁账户行 `FOR UPDATE` → **风控：`available_balance < 0`（退货冲销挂账欠款）→ `409 DIST_409_005`（提示先驳回调整）**；校验 `frozen_withdraw_amount >= amount`（否则 `409 DIST_409_004`）→ 条件更新 `frozen_withdraw_amount -= amount, total_withdrawn += amount, version+=1` → **新插负数 `PAYOUT` 流水**（`entry_type='PAYOUT'`, `commission_amount=-amount`, `status='PAID'`, `withdraw_id=id`, `idempotent_key='commission:payout:{withdrawId}'`, 不改写/不拆分原 `EARN` 行）→ 按订单顺序将足额覆盖本次提现的 `AVAILABLE` EARN 行置兼容标记 `WITHDRAWN`（仅状态位，金额字段不动；回填 `withdraw.ledger_ids`）→ 提现单置 `PAID`、`paid_by/paid_time/receipt_url/payout_voucher_no/review_remark`。
-    - 风控口径说明：以 `available_balance < 0` 为逐笔打款拦截条件；发生退货时冲销金额已通过 `LOCKED_CLAWBACK` / 负数 `REVERSAL` 原子扣减账户余额，故余额非负时打款的是剩余可提现金额，不会重复支付。
+    - 风控口径（Sprint 2 红队修复）：除 `available_balance < 0` 外，打款事务内还必须校验该用户名下参与计提佣金的订单**不存在 `PENDING`/`APPROVED`/`GOODS_RECEIVED` 在途退货单**，且**不存在未完结 `LOCKED_CLAWBACK` EARN 流水**（仅当该流水所属订单仍有在途退货，或其关联 `REVERSAL` 对应退货单未 `COMPLETED` 时计为未完结；已终态收敛的历史锁回行不再拦截），命中任一即 `409 DIST_409_005`。
+- 退货审核准入锁回（Sprint 2 红队修复）：`OrderReturnApprovedHook` 在退货审核通过事务内对订单全部 `AVAILABLE` EARN 执行条件 `UPDATE ... SET status='LOCKED_CLAWBACK' WHERE id=? AND status='AVAILABLE'`（`affected==1`），不等待线上退款完成；后续退货驳回/撤回且无其他在途退货时由 `OrderReturnRejectedOrCancelledHook` 将 `LOCKED_CLAWBACK` 恢复 `AVAILABLE`（既有冲销已覆盖全部佣金则保持终态）；`OrderReturnCompletedHook` 幂等生成最终负数 `REVERSAL` 并扣减账户，并在订单无其他在途退货时做终态收敛：`LOCKED_CLAWBACK` 冲销后仍有剩余净额（含 0 元退款/比例冲销舍入为 0.00 未生成 `REVERSAL` 的情形）恢复 `AVAILABLE`，全额冲销保持 `LOCKED_CLAWBACK` 终态但不拦截后续提现。
 - `WithdrawVo`：`{ id, withdrawNo, userId, amount, bankAccountName, bankName, bankCardNoMask, status, requestNo, ledgerIds, reviewBy, reviewTime, reviewRemark, paidBy, paidTime, receiptUrl, payoutVoucherNo, createTime, updateTime }`。
 
 ## 8. 离职交接 Hook（`HandoverDomainHook`，`domain()="COMMISSION"`）
 
-在 `HandoverService.handover` 同一事务内被调用（`HandoverContext(handoverLogId, fromUserId, toUserId, operatorId, storeIds, regionBypass)`）：
+在 `HandoverService.handover` 同一事务内被调用（`HandoverContext(handoverLogId, fromUserId, toUserId, operatorId, storeIds, regionBypass, mode)`）：
+- **交接模式 `HandoverMode`（Sprint 2 红队修复）**：`RESIGNATION`（整人离职，可迁移组织子树并停用离职节点）vs `PARTIAL_STORE_TRANSFER`（部分门店划转，仅迁移门店归属）；传入非空 `storeIds` 且未显式声明 `RESIGNATION` 时归为 `PARTIAL_STORE_TRANSFER`；显式 `RESIGNATION` 但仍有未划转门店时拒绝 `422 STORE_422_001`。
+- `DistHandoverHook` **仅在 `mode == RESIGNATION` 时执行子树迁移与停用 `fromUserId` 节点**；`PARTIAL_STORE_TRANSFER` 严禁修改组织树与任何人员节点状态（不写 COMMISSION 交接日志）。
 1. 读取 `fromUserId` 的关系节点 `A` 与 `toUserId` 的关系节点 `B`：
    - 若 `A` 存在：若 `B` 不存在则先为 `toUserId` 创建根节点（`parent_id=NULL, ancestor_path='/', depth=0`）；
    - 防环：若 `B` 位于 `A` 子树内（`B.id==A.id` 或 `B.ancestor_path LIKE CONCAT(A.ancestor_path, A.id, '/%')`）→ 拒绝 `409 DIST_409_001`（整体回滚交接）；
@@ -191,8 +195,9 @@
 | `DIST_409_002` | 组织树变更锁获取超时（`GET_LOCK` 10s 未获取） |
 | `DIST_409_003` | 提现申请状态不允许该操作（非 `PENDING_REVIEW` 审批/驳回、幂等键载荷冲突） |
 | `DIST_409_004` | 可提现佣金余额不足（申请/冻结不足） |
-| `DIST_409_005` | 存在待处理退货冲销，暂不可打款（打款前 `available_balance < 0`） |
+| `DIST_409_005` | 存在待处理退货冲销，暂不可打款（打款前 `available_balance < 0` 或存在在途退货 / `LOCKED_CLAWBACK`） |
 | `DIST_422_001` | 佣金层级超过硬上限 `MAX_COMMISSION_LEVEL=2`（配置读取/修改或规则 `level > 2`） |
 | `DIST_422_002` | 禁用自购返佣（代码/配置语义；运行时对自购受益人静默跳过并记 INFO，不阻断订单） |
+| `DIST_422_003` | 组织树路径长度超过上限 2048（V10） |
 | `COMMON_400_001` | 参数非法（规则金额/比例/作用域、提现银行字段、打款凭证缺失等） |
 | `COMMON_409_001` | 用户关系节点已存在 |

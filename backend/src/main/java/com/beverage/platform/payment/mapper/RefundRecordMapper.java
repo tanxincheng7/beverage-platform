@@ -29,6 +29,9 @@ public interface RefundRecordMapper extends BaseMapper<RefundRecord> {
     @Select("SELECT * FROM biz_refund_record WHERE out_refund_no = #{outRefundNo} FOR UPDATE")
     RefundRecord selectByOutRefundNoForUpdate(@Param("outRefundNo") String outRefundNo);
 
+    @Select("SELECT * FROM biz_refund_record WHERE return_id = #{returnId} ORDER BY id ASC")
+    java.util.List<RefundRecord> selectByReturnId(@Param("returnId") Long returnId);
+
     /** 该支付单是否存在金额相等的成功退款（用于歧义订单告警判断是否已有完整退款） */
     @Select("""
             SELECT COUNT(*) FROM biz_refund_record
@@ -47,7 +50,7 @@ public interface RefundRecordMapper extends BaseMapper<RefundRecord> {
             UPDATE biz_refund_record
                SET status = 'PROCESSING', third_refund_id = #{thirdRefundId}, out_refund_no = #{outRefundNo},
                    last_retry_time = NOW(), update_time = NOW()
-             WHERE id = #{id} AND status IN ('PENDING', 'PROCESSING')
+             WHERE id = #{id} AND status IN ('PENDING', 'PROCESSING', 'FAILED')
             """)
     int casProcessing(@Param("id") Long id, @Param("thirdRefundId") String thirdRefundId,
                       @Param("outRefundNo") String outRefundNo);
@@ -56,7 +59,7 @@ public interface RefundRecordMapper extends BaseMapper<RefundRecord> {
             UPDATE biz_refund_record
                SET status = 'SUCCESS', third_refund_id = #{thirdRefundId}, out_refund_no = #{outRefundNo},
                    success_time = #{successTime}, error_msg = NULL, last_retry_time = NOW(), update_time = NOW()
-             WHERE id = #{id} AND status IN ('PENDING', 'PROCESSING')
+             WHERE id = #{id} AND status IN ('PENDING', 'PROCESSING', 'FAILED')
             """)
     int casSuccess(@Param("id") Long id, @Param("thirdRefundId") String thirdRefundId,
                    @Param("outRefundNo") String outRefundNo, @Param("successTime") LocalDateTime successTime);

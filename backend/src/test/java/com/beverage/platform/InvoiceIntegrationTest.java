@@ -76,6 +76,13 @@ class InvoiceIntegrationTest extends SfaInvoiceExportTestSupport {
         HttpResponse<String> badEnterprise = createTitle(ownerAToken, "ENTERPRISE", "无税号企业", null, false, 0);
         assertEquals(422, badEnterprise.statusCode(), badEnterprise.body());
         assertEquals("INVOICE_422_001", parse(badEnterprise.body()).path("code").asText());
+        HttpResponse<String> tooLongName = createTitle(ownerAToken, "PERSONAL", "A".repeat(129), null, false, 0);
+        assertEquals(400, tooLongName.statusCode(), tooLongName.body());
+        assertEquals("COMMON_400_001", parse(tooLongName.body()).path("code").asText());
+        HttpResponse<String> tooLongBank = postJson("/api/v1/store/invoice-titles",
+                "{\"titleType\":\"ENTERPRISE\",\"titleName\":\"超长开户行企业\",\"taxNo\":\"91330100MA2XXXXX01\","
+                        + "\"bankName\":\"" + "B".repeat(65) + "\"}", ownerAToken);
+        assertEquals(400, tooLongBank.statusCode(), tooLongBank.body());
 
         HttpResponse<String> personal1 = createTitle(ownerAToken, "PERSONAL", "个人抬头一", null, false, 1);
         assertEquals(200, personal1.statusCode(), personal1.body());
@@ -289,6 +296,114 @@ class InvoiceIntegrationTest extends SfaInvoiceExportTestSupport {
                 "{\"reason\":\"再次驳回\"}", financeToken);
         assertEquals(409, rejectReplay.statusCode(), rejectReplay.body());
         assertEquals("INVOICE_409_001", parse(rejectReplay.body()).path("code").asText());
+    }
+
+    @Test
+    void returnBlockedByActiveInvoiceAndInvoiceProcessIssueRejectWhenNetAmountDrops() throws Exception {
+        seedInvoiceBase();
+        createAdminUser();
+        String ownerAToken = loginAndGetToken(OWNER_A_PHONE);
+        String financeToken = financeToken();
+        String adminToken = adminToken();
+        long titleId = createSpecialTitle(ownerAToken);
+        LocalDateTime now = LocalDateTime.now();
+
+        seedBizOrder(74420L, "ORD-74420", STORE_A, "IT-店铺9230", OWNER_A, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "100.00", "0.00", "100.00", "100.00", "0.00", null,
+                now, now);
+        seedOrderItem(74620L, 74420L, "NORMAL", 8500L, "开票测试饮料", 10, "10.00", "100.00");
+        seedBizOrder(74421L, "ORD-74421", STORE_A, "IT-店铺9230", OWNER_A, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "100.00", "0.00", "100.00", "100.00", "0.00", null,
+                now, now);
+        seedOrderItem(74621L, 74421L, "NORMAL", 8500L, "开票测试饮料2", 10, "10.00", "100.00");
+
+        HttpResponse<String> submitted = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74420],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(200, submitted.statusCode(), submitted.body());
+        long requestId = parse(submitted.body()).path("data").path("id").asLong();
+
+        // 存在有效开票申请时退货提交被拦截 409 RETURN_409_001
+        HttpResponse<String> returnBlocked = postJson("/api/v1/store/returns",
+                "{\"orderId\":74420,\"returnType\":\"DAMAGE_REFUND\",\"reason\":\"破损\",\"description\":\"破损\","
+                        + "\"evidenceImages\":[\"https://example.com/invoice-block.jpg\"],"
+                        + "\"items\":[{\"orderItemId\":74620,\"qty\":1}]}", ownerAToken);
+        assertEquals(409, returnBlocked.statusCode(), returnBlocked.body());
+        assertEquals("RETURN_409_001", parse(returnBlocked.body()).path("code").asText());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_order WHERE order_id = 74420"));
+
+        // 售后退款导致订单净可开票额由 100 降至 20：财务 process 被拦截 409 INVOICE_409_001
+        jdbcTemplate.update("UPDATE biz_order SET refunded_amount = 80.00 WHERE id = 74420");
+        HttpResponse<String> processBlocked = postJson("/api/v1/admin/invoice-requests/" + requestId + "/process",
+                "{}", financeToken);
+        assertEquals(409, processBlocked.statusCode(), processBlocked.body());
+        assertEquals("INVOICE_409_001", parse(processBlocked.body()).path("code").asText());
+        assertEquals("SUBMITTED", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_invoice_request WHERE id = ?", String.class, requestId));
+
+        // 恢复正常后 process 成功；出票前再次发生退款 → markIssued 同样拦截 409
+        jdbcTemplate.update("UPDATE biz_order SET refunded_amount = 0.00 WHERE id = 74420");
+        HttpResponse<String> processed = postJson("/api/v1/admin/invoice-requests/" + requestId + "/process",
+                "{}", financeToken);
+        assertEquals(200, processed.statusCode(), processed.body());
+        jdbcTemplate.update("UPDATE biz_order SET refunded_amount = 80.00 WHERE id = 74420");
+        HttpResponse<String> issueBlocked = postMultipart("/api/v1/admin/invoice-requests/" + requestId + "/issue",
+                financeToken, Map.of("invoiceNo", "FP-DROP-001"), "file", "invoice.pdf", "application/pdf",
+                "%PDF-1.4\n%%EOF\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(409, issueBlocked.statusCode(), issueBlocked.body());
+        assertEquals("INVOICE_409_001", parse(issueBlocked.body()).path("code").asText());
+        assertEquals("PROCESSING", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_invoice_request WHERE id = ?", String.class, requestId));
+
+        // 反向：存在在途退货时不得提交开票申请；已存在有效开票申请时审核通过退货同样被拦截
+        HttpResponse<String> pendingReturn = postJson("/api/v1/store/returns",
+                "{\"orderId\":74421,\"returnType\":\"DAMAGE_REFUND\",\"reason\":\"破损\",\"description\":\"破损\","
+                        + "\"evidenceImages\":[\"https://example.com/invoice-block2.jpg\"],"
+                        + "\"items\":[{\"orderItemId\":74621,\"qty\":1}]}", ownerAToken);
+        assertEquals(200, pendingReturn.statusCode(), pendingReturn.body());
+        long pendingReturnId = parse(pendingReturn.body()).path("data").path("id").asLong();
+        HttpResponse<String> invoiceBlockedByReturn = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74421],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(409, invoiceBlockedByReturn.statusCode(), invoiceBlockedByReturn.body());
+        assertEquals("INVOICE_409_001", parse(invoiceBlockedByReturn.body()).path("code").asText());
+        // 模拟并发/历史遗留的有效开票申请已存在，退货审核通过入口必须再次拦截
+        jdbcTemplate.update("""
+                INSERT INTO biz_invoice_request
+                    (id, request_no, user_id, store_id, title_id, order_ids, total_amount, invoice_type,
+                     status, idempotent_key)
+                VALUES (97001, 'INV97001', ?, ?, ?, '[74421]', 100.00, 'NORMAL', 'SUBMITTED', 'invoice:race-97001')
+                """, OWNER_A, STORE_A, titleId);
+        jdbcTemplate.update("""
+                INSERT INTO biz_invoice_request_order
+                    (id, request_id, order_id, store_id, invoiced_amount)
+                VALUES (97002, 97001, 74421, ?, 100.00)
+                """, STORE_A);
+        HttpResponse<String> approveBlocked = postJson("/api/v1/admin/returns/" + pendingReturnId + "/approve",
+                "{\"remark\":\"ok\"}", adminToken);
+        assertEquals(409, approveBlocked.statusCode(), approveBlocked.body());
+        assertEquals("RETURN_409_001", parse(approveBlocked.body()).path("code").asText());
+        assertEquals("PENDING", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_return_order WHERE id = ?", String.class, pendingReturnId));
+
+        // RETURN_GOODS 已审核通过但仓库尚未确认收货（refunded_amount 仍为 0）时间窗内也禁止开票
+        seedBizOrder(74422L, "ORD-74422", STORE_A, "IT-店铺9230", OWNER_A, "SHIPPED", "CASH",
+                "WECHAT_JSAPI", null, "张三", "13800001111", "100.00", "0.00", "100.00", "100.00", "0.00", null,
+                now, now);
+        seedOrderItem(74622L, 74422L, "NORMAL", 8500L, "开票测试饮料3", 10, "10.00", "100.00");
+        HttpResponse<String> returnGoods = postJson("/api/v1/store/returns",
+                "{\"orderId\":74422,\"returnType\":\"RETURN_GOODS\",\"reason\":\"滞销\",\"description\":\"整箱\","
+                        + "\"items\":[{\"orderItemId\":74622,\"qty\":1}]}", ownerAToken);
+        assertEquals(200, returnGoods.statusCode(), returnGoods.body());
+        long returnGoodsId = parse(returnGoods.body()).path("data").path("id").asLong();
+        HttpResponse<String> approvedGoods = postJson("/api/v1/admin/returns/" + returnGoodsId + "/approve",
+                "{\"remark\":\"同意\"}", adminToken);
+        assertEquals(200, approvedGoods.statusCode(), approvedGoods.body());
+        assertEquals("APPROVED", parse(approvedGoods.body()).path("data").path("status").asText());
+        assertMoneyText("0.00", dec("SELECT refunded_amount FROM biz_order WHERE id = 74422").toPlainString(),
+                "RETURN_GOODS 未收货前 refunded_amount 仍为 0");
+        HttpResponse<String> blockedAfterApprovedReturn = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[74422],\"invoiceType\":\"NORMAL\"}", ownerAToken);
+        assertEquals(409, blockedAfterApprovedReturn.statusCode(), blockedAfterApprovedReturn.body());
+        assertEquals("INVOICE_409_001", parse(blockedAfterApprovedReturn.body()).path("code").asText());
     }
 
     @Test

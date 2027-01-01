@@ -26,6 +26,7 @@ import cn.dev33.satoken.annotation.SaMode;
 import cn.dev33.satoken.stp.StpUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 
 @Tag(name = "Admin Invoice 开票申请财务审核")
 @RestController
@@ -82,7 +83,7 @@ public class AdminInvoiceController {
     @Operation(summary = "驳回开票申请并释放订单（原因必填）")
     @PostMapping("/{id}/reject")
     public ApiResult<InvoiceRequestVo> reject(@PathVariable Long id,
-                                              @RequestBody(required = false) InvoiceRejectRequest request) {
+                                              @Valid @RequestBody(required = false) InvoiceRejectRequest request) {
         return ApiResult.ok(requestService.reject(StpUtil.getLoginIdAsLong(), id,
                 request == null ? null : request.reason()));
     }

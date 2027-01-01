@@ -86,14 +86,24 @@ public class ExportExcelWriter {
         cell.setCellValue(escapeFormula(String.valueOf(value)));
     }
 
-    /** Excel/CSV 公式注入防护：首字符为 = + - @ TAB CR 时前置单引号 */
+    /** Excel/CSV 公式注入防护：跳过前导空白/控制字符后，首字符为 = + - @ 时前置单引号 */
     public static String escapeFormula(String value) {
         if (value == null || value.isEmpty()) {
             return value;
         }
-        char first = value.charAt(0);
-        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
-            return "'" + value;
+        int i = 0;
+        while (i < value.length()) {
+            char c = value.charAt(i);
+            if (!Character.isWhitespace(c) && !Character.isSpaceChar(c) && !Character.isISOControl(c)) {
+                break;
+            }
+            i++;
+        }
+        if (i < value.length()) {
+            char first = value.charAt(i);
+            if (first == '=' || first == '+' || first == '-' || first == '@') {
+                return "'" + value;
+            }
         }
         return value;
     }

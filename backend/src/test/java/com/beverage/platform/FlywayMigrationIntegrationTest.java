@@ -66,6 +66,20 @@ class FlywayMigrationIntegrationTest extends BaseIntegrationTest {
         Integer countV9 = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '9' AND success = 1", Integer.class);
         assertEquals(1, countV9, "flyway_schema_history 应存在成功的 V9 记录");
+        Integer countV10 = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '10' AND success = 1", Integer.class);
+        assertEquals(1, countV10, "flyway_schema_history 应存在成功的 V10 记录");
+    }
+
+    @Test
+    void v10DistRelationAncestorPathWidenedTo2048() {
+        Integer widened = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND table_name = 'biz_dist_relation'
+                   AND column_name = 'ancestor_path' AND data_type = 'varchar'
+                   AND character_maximum_length = 2048 AND is_nullable = 'NO'
+                """, Integer.class);
+        assertEquals(1, widened, "V10 biz_dist_relation.ancestor_path 必须为 VARCHAR(2048) NOT NULL");
     }
 
     @Test

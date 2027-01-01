@@ -24,6 +24,7 @@ import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.CreditBillSettledEvent;
 import com.beverage.platform.common.spi.CreditBillSettledHook;
 import com.beverage.platform.common.spi.CreditRepaymentNotify;
+import com.beverage.platform.common.spi.CreditRepaymentProcessResult;
 import com.beverage.platform.credit.dto.RepaymentAllocationItem;
 import com.beverage.platform.credit.entity.CreditAccount;
 import com.beverage.platform.credit.entity.CreditBill;
@@ -122,9 +123,14 @@ public class CreditRepaymentTxService {
         return creditRepaymentMapper.selectById(repayment.getId());
     }
 
-    /** 线上支付成功回调（由 CreditRepaymentSpi 在支付入账同一事务内调用；还款单 SUCCESS 幂等） */
+    /** 锁定还款单行（供 payment 发起 CREDIT_REPAY 支付前强校验 PENDING，加入调用方事务） */
+    public CreditRepayment lockRepayment(Long repaymentId) {
+        return requireForUpdate(repaymentId);
+    }
+
+    /** 线上支付成功回调（由 CreditRepaymentSpi 在支付入账同一事务内调用；还款单 SUCCESS 返回 ALREADY_SETTLED） */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public void onPaymentSuccess(CreditRepaymentNotify notify) {
+    public CreditRepaymentProcessResult onPaymentSuccess(CreditRepaymentNotify notify) {
         if (notify == null || notify.bizId() == null || notify.amount() == null || notify.channel() == null) {
             throw new BizException(CreditErrorCode.ALLOCATION_INVALID, "还款回调载荷不完整");
         }
@@ -137,13 +143,14 @@ public class CreditRepaymentTxService {
             throw new BizException(CreditErrorCode.ALLOCATION_INVALID, "还款回调金额或渠道与还款单不一致");
         }
         if (CreditRepaymentStatus.SUCCESS.name().equals(repayment.getStatus())) {
-            return;
+            return CreditRepaymentProcessResult.ALREADY_SETTLED;
         }
         if (!CreditRepaymentStatus.PENDING.name().equals(repayment.getStatus())) {
             throw new BizException(CreditErrorCode.BILL_STATUS_INVALID);
         }
         allocateLocked(repayment, null, null, null, LocalDateTime.now(), notify.paymentId(),
                 notify.transactionId(), false);
+        return CreditRepaymentProcessResult.APPLIED;
     }
 
     private CreditRepayment allocateLocked(CreditRepayment repayment, List<RepaymentAllocationItem> plan,

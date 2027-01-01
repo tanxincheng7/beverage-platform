@@ -80,4 +80,32 @@ public interface DistCommissionLedgerMapper extends BaseMapper<DistCommissionLed
              WHERE id = #{id} AND status = 'AVAILABLE'
             """)
     int casAvailableToWithdrawn(@Param("id") Long id);
+
+    /**
+     * 用户名下未完结的退货锁回流水数量（打款风控）：
+     * 仅统计所属订单仍有在途退货（PENDING/APPROVED/GOODS_RECEIVED）或存在未完结冲销退货单的 LOCKED_CLAWBACK 行；
+     * 已终态收敛（无在途退货且冲销对应退货已 COMPLETED 或根本未产生冲销）的历史行不再永久拦截后续提现。
+     */
+    @Select("""
+            SELECT COUNT(*) FROM biz_dist_commission_ledger l
+             WHERE l.user_id = #{userId} AND l.entry_type = 'EARN' AND l.status = 'LOCKED_CLAWBACK'
+               AND (EXISTS (SELECT 1 FROM biz_return_order ri
+                             WHERE ri.order_id = l.order_id AND ri.deleted = 0
+                               AND ri.status IN ('PENDING', 'APPROVED', 'GOODS_RECEIVED'))
+                    OR EXISTS (SELECT 1 FROM biz_dist_commission_ledger r
+                                 JOIN biz_return_order ro ON ro.id = r.return_id
+                                WHERE r.related_ledger_id = l.id AND r.entry_type = 'REVERSAL'
+                                  AND (ro.status <> 'COMPLETED' OR ro.deleted = 1)))
+            """)
+    int countLockedClawbackByUser(@Param("userId") Long userId);
+
+    /** 用户名下参与计提佣金的订单存在 PENDING/APPROVED/GOODS_RECEIVED 在途退货单数量（打款风控） */
+    @Select("""
+            SELECT COUNT(*) FROM biz_return_order r
+             WHERE r.deleted = 0 AND r.status IN ('PENDING', 'APPROVED', 'GOODS_RECEIVED')
+               AND EXISTS (SELECT 1 FROM biz_dist_commission_ledger l
+                            WHERE l.order_id = r.order_id AND l.user_id = #{userId}
+                              AND l.entry_type = 'EARN')
+            """)
+    int countInflightReturnsForUser(@Param("userId") Long userId);
 }

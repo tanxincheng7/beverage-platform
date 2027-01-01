@@ -198,6 +198,7 @@ class ReturnFourRoutesIntegrationTest extends ReturnIntegrationTestSupport {
         String financeToken = financeToken();
         String whToken = loginAndGetToken("13900009680");
         long orderId = createOfflineVerifiedOrder(ownerToken, financeToken, SKU, 2);
+        shipOrder(orderId, whToken);
         long itemId = orderItemId(orderId, "NORMAL");
 
         HttpResponse<String> submitted = submitReturn(ownerToken, orderId, "RETURN_GOODS", null, "[]",
@@ -229,7 +230,7 @@ class ReturnFourRoutesIntegrationTest extends ReturnIntegrationTestSupport {
         assertEquals("BANK-20261231-001", data.path("manualRefundVoucherNo").asText());
         assertEquals(0, count("SELECT COUNT(*) FROM biz_prepay_ledger"));
         assertMoney("10.00", dec("SELECT refunded_amount FROM biz_order WHERE id = ?", orderId));
-        assertEquals("PAID_WAIT_PICK", orderStatus(orderId));
+        assertEquals("SHIPPED", orderStatus(orderId));
         assertEquals(1, TestOrderReturnCompletedHookRecorder.events().size());
     }
 }

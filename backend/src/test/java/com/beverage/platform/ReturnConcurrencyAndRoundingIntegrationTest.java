@@ -33,7 +33,9 @@ class ReturnConcurrencyAndRoundingIntegrationTest extends ReturnIntegrationTestS
     void concurrentReturnRequestsNeverExceedOrderedQtyAndWithdrawReleasesOccupancy() throws Exception {
         seedCreditBase();
         String ownerToken = loginAndGetToken("13900009681");
+        String whToken = loginAndGetToken("13900009680");
         long orderId = createPaidOrderViaWechat(ownerToken, 10, "WECHAT_JSAPI");
+        shipOrder(orderId, whToken);
         long itemId = orderItemId(orderId, "NORMAL");
 
         ExecutorService pool = Executors.newFixedThreadPool(5);

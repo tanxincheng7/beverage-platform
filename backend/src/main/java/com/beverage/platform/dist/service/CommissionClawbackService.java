@@ -21,6 +21,9 @@ import com.beverage.platform.common.spi.OrderReturnCompletedHook;
 import com.beverage.platform.dist.entity.DistCommissionLedger;
 import com.beverage.platform.dist.mapper.DistCommissionLedgerMapper;
 
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
 /**
  * 售后退货佣金双策略追回（OrderReturnCompletedHook）：
  * 严格按原 EARN 快照 clawback_policy 计算；PROPORTIONAL 累计差分（整单全退取剩余全额零误差）/ FULL_ORDER 全额；
@@ -33,12 +36,15 @@ public class CommissionClawbackService implements OrderReturnCompletedHook {
     private final DistCommissionLedgerMapper ledgerMapper;
     private final CommissionAccountService accountService;
     private final JdbcTemplate jdbcTemplate;
+    private final JsonMapper jsonMapper;
 
     public CommissionClawbackService(DistCommissionLedgerMapper ledgerMapper,
-                                     CommissionAccountService accountService, JdbcTemplate jdbcTemplate) {
+                                     CommissionAccountService accountService, JdbcTemplate jdbcTemplate,
+                                     JsonMapper jsonMapper) {
         this.ledgerMapper = ledgerMapper;
         this.accountService = accountService;
         this.jdbcTemplate = jdbcTemplate;
+        this.jsonMapper = jsonMapper;
     }
 
     @Override
@@ -81,16 +87,31 @@ public class CommissionClawbackService implements OrderReturnCompletedHook {
             } catch (RuntimeException e) {
                 policy = CommissionClawbackPolicy.PROPORTIONAL;
             }
+            // 新流水按实际计佣基数追回：分母=commissionBaseGoodsAmount（实际出库主品净额），
+            // 分子=累计完结退货净额 - 出库前已完结未出库退货净额；旧流水缺快照字段时回退原订单口径
+            CommissionBaseSnapshot baseSnapshot = readCommissionBase(earn.getRuleSnapshot());
+            BigDecimal clawBase = orderMainPaid;
+            BigDecimal clawReturnMain = cumulativeReturnMain;
+            if (baseSnapshot != null) {
+                clawBase = baseSnapshot.baseGoodsAmount();
+                clawReturnMain = scale(cumulativeReturnMain.subtract(baseSnapshot.preShipReturnedMain()));
+                if (clawReturnMain.compareTo(BigDecimal.ZERO) < 0) {
+                    clawReturnMain = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+                }
+            }
             BigDecimal claw;
             if (policy == CommissionClawbackPolicy.FULL_ORDER) {
                 claw = remaining;
             } else if (event.fullOrderReturn()) {
                 claw = remaining;
-            } else if (orderMainPaid.compareTo(BigDecimal.ZERO) <= 0) {
+            } else if (clawBase.compareTo(BigDecimal.ZERO) <= 0) {
                 claw = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+            } else if (baseSnapshot != null && clawReturnMain.compareTo(clawBase) >= 0) {
+                // 实际计佣基数已全部退完：直接扣回剩余全部，封顶防超扣/防 1 分舍入漂移
+                claw = remaining;
             } else {
-                BigDecimal target = scale(earn.getCommissionAmount()).multiply(cumulativeReturnMain)
-                        .divide(orderMainPaid, 2, RoundingMode.HALF_UP);
+                BigDecimal target = scale(earn.getCommissionAmount()).multiply(clawReturnMain)
+                        .divide(clawBase, 2, RoundingMode.HALF_UP);
                 if (target.compareTo(scale(earn.getCommissionAmount())) > 0) {
                     target = scale(earn.getCommissionAmount());
                 }
@@ -157,6 +178,81 @@ public class CommissionClawbackService implements OrderReturnCompletedHook {
             }
             // AVAILABLE / LOCKED_CLAWBACK / WITHDRAWN（状态保持不覆盖）：原子扣减账户余额，允许负余额挂账
             accountService.debitAvailable(earn.getUserId(), claw);
+        }
+        convergeLockedClawback(event);
+    }
+
+    /**
+     * 终态收敛：本退货已完结且订单无其他在途退货时，对仍处 LOCKED_CLAWBACK 的 EARN 收敛：
+     * 冲销后仍有剩余净额（含本次冲销为 0.00 未生成 REVERSAL 的情形）-> 恢复 AVAILABLE 可继续提现；
+     * 已全额冲销（净额 <= 0）-> 保持 LOCKED_CLAWBACK 终态不变（不落 INVALID），打款风控不再将其计为未完结。
+     * 避免 0 元退款 / 比例冲销舍入为 0.00 时 LOCKED_CLAWBACK 永久滞留，导致该用户后续提现恒被 409 DIST_409_005 拦截。
+     */
+    private void convergeLockedClawback(OrderReturnCompletedEvent event) {
+        Integer otherInFlight = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM biz_return_order
+                 WHERE order_id = ? AND id <> ? AND deleted = 0
+                   AND status IN ('PENDING', 'APPROVED', 'GOODS_RECEIVED')
+                """, Integer.class, event.orderId(), event.returnId());
+        if (otherInFlight != null && otherInFlight > 0) {
+            return;
+        }
+        LocalDateTime now = event.completedAt() == null ? LocalDateTime.now() : event.completedAt();
+        for (DistCommissionLedger earn : ledgerMapper.selectEarnByOrderForUpdate(event.orderId())) {
+            if (!CommissionLedgerType.EARN.name().equals(earn.getEntryType())
+                    || !CommissionLedgerStatus.LOCKED_CLAWBACK.name().equals(earn.getStatus())) {
+                continue;
+            }
+            BigDecimal clawed = scale(ledgerMapper.sumReversalByLedgerId(earn.getId()));
+            BigDecimal net = scale(earn.getCommissionAmount()).subtract(clawed);
+            if (net.compareTo(BigDecimal.ZERO) > 0) {
+                int affected = ledgerMapper.casStatus(earn.getId(), CommissionLedgerStatus.LOCKED_CLAWBACK.name(),
+                        CommissionLedgerStatus.AVAILABLE.name(), now);
+                if (affected != 1) {
+                    throw new BizException(CommonErrorCode.CONFLICT, "佣金流水状态并发变更");
+                }
+            }
+            // net <= 0（全额冲销）：保持 LOCKED_CLAWBACK 终态不再参与任何提现/锁回；打款风控按“无在途退货”放行其他佣金
+        }
+    }
+
+    private record CommissionBaseSnapshot(BigDecimal baseGoodsAmount, BigDecimal preShipReturnedMain) {
+    }
+
+    private CommissionBaseSnapshot readCommissionBase(String ruleSnapshot) {
+        if (ruleSnapshot == null || ruleSnapshot.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode root = jsonMapper.readTree(ruleSnapshot);
+            if (root == null || !root.isObject()) {
+                return null;
+            }
+            BigDecimal base = decimalNode(root.get("commissionBaseGoodsAmount"));
+            if (base == null) {
+                return null;
+            }
+            return new CommissionBaseSnapshot(scale(base), scale(decimalNode(root.get("preShipReturnedMain"))));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static BigDecimal decimalNode(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isNumber()) {
+            return node.decimalValue();
+        }
+        String text = node.asText();
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            return new BigDecimal(text.trim());
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 

@@ -161,6 +161,11 @@ public class WithdrawService {
         }
         // 统一锁顺序：提现单 -> 佣金流水 -> 账户（与退货追回“流水 -> 账户”一致，避免死锁）
         List<DistCommissionLedger> available = ledgerMapper.selectAvailableEarnByUserForUpdate(w.getUserId());
+        // 强风控：存在在途退货（PENDING/APPROVED/GOODS_RECEIVED）或未完结 LOCKED_CLAWBACK 一律拦截打款
+        if (ledgerMapper.countLockedClawbackByUser(w.getUserId()) > 0
+                || ledgerMapper.countInflightReturnsForUser(w.getUserId()) > 0) {
+            throw new BizException(DistErrorCode.CLAWBACK_PENDING);
+        }
         accountService.payReservedWithdraw(w.getUserId(), scale(w.getAmount()));
         String payoutKey = "commission:payout:" + w.getId();
         if (ledgerMapper.selectByIdempotentKey(payoutKey) == null) {

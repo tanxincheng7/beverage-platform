@@ -22,7 +22,7 @@ class DistHandoverIntegrationTest extends DistIntegrationTestSupport {
 
     private String handoverBody(long from, long to, long storeId, String remark) {
         return "{\"fromSalesmanId\":" + from + ",\"toSalesmanId\":" + to + ",\"storeIds\":[" + storeId
-                + "],\"remark\":\"" + remark + "\"}";
+                + "],\"mode\":\"RESIGNATION\",\"remark\":\"" + remark + "\"}";
     }
 
     @Test
@@ -180,5 +180,66 @@ class DistHandoverIntegrationTest extends DistIntegrationTestSupport {
 
     private Map<String, Object> relationRow(long id) {
         return jdbcTemplate.queryForMap("SELECT * FROM biz_dist_relation WHERE id = ?", id);
+    }
+
+    @Test
+    void partialStoreTransferDoesNotModifyOrgTreeOrDisableActiveSalesman() throws Exception {
+        seedCreditBase();
+        createUser(9110L, "13900009110", "门店老板", null);
+        createUser(9111L, "13900009111", "在职业务员", "330000", "SALESMAN");
+        createUser(9112L, "13900009112", "接收业务员", "310000", "SALESMAN");
+        createUser(9113L, "13900009113", "销售经理", null, "SALES_MANAGER");
+        createUser(9114L, "13900009114", "下级业务员", "330000", "SALESMAN");
+        createStore(9230L, "IT-划转门店1", 9110L, "APPROVED", "330000", "330100",
+                9111L, LocalDateTime.now().minusDays(20), null);
+        createStore(9231L, "IT-划转门店2", 9110L, "APPROVED", "330000", "330100",
+                9111L, LocalDateTime.now().minusDays(20), null);
+        createStore(9232L, "IT-划转门店3", 9110L, "APPROVED", "330000", "330100",
+                9111L, LocalDateTime.now().minusDays(20), null);
+
+        seedRelation(7060L, 9121L, null, "/", 0, "ACTIVE");
+        seedRelation(7061L, 9111L, 7060L, "/7060/", 1, "ACTIVE");
+        seedRelation(7062L, 9114L, 7061L, "/7060/7061/", 2, "ACTIVE");
+        seedRelation(7063L, 9112L, 7060L, "/7060/", 1, "ACTIVE");
+        seedCommissionAccountWithId(9403L, 9111L, "-18.00", "0.00", "0.00");
+
+        String managerToken = loginAndGetToken("13900009113");
+        // 传入非空 storeIds 且未显式声明 RESIGNATION → 归为 PARTIAL_STORE_TRANSFER
+        HttpResponse<String> partial = postJson("/api/v1/admin/customers/handover",
+                "{\"fromSalesmanId\":9111,\"toSalesmanId\":9112,\"storeIds\":[9230],\"remark\":\"仅划转一店\"}",
+                managerToken);
+        assertEquals(200, partial.statusCode(), partial.body());
+        assertEquals(1, parse(partial.body()).path("data").path("transferCount").asInt());
+        assertEquals(Long.valueOf(9112L), salesmanIdOf(9230L));
+        assertEquals(Long.valueOf(9111L), salesmanIdOf(9231L));
+        long handoverLogId = parse(partial.body()).path("data").path("handoverLogId").asLong();
+        JsonNode snapshot = parse(String.valueOf(jdbcTemplate.queryForObject(
+                "SELECT snapshot FROM biz_handover_log WHERE id = ?", String.class, handoverLogId)));
+        assertEquals("PARTIAL_STORE_TRANSFER", snapshot.path("handoverMode").asText());
+
+        // 组织树与在职人员节点分毫未动，不产生 COMMISSION 域交接日志
+        Map<String, Object> fromNode = relationRow(7061L);
+        assertEquals(7060L, ((Number) fromNode.get("parent_id")).longValue());
+        assertEquals("/7060/", fromNode.get("ancestor_path"));
+        assertEquals(1, ((Number) fromNode.get("depth")).intValue());
+        assertEquals("ACTIVE", fromNode.get("status"));
+        Map<String, Object> childNode = relationRow(7062L);
+        assertEquals(7061L, ((Number) childNode.get("parent_id")).longValue());
+        assertEquals("/7060/7061/", childNode.get("ancestor_path"));
+        assertEquals(2, ((Number) childNode.get("depth")).intValue());
+        assertEquals("ACTIVE", childNode.get("status"));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_handover_log WHERE from_user_id = 9111 "
+                + "AND to_user_id = 9112 AND biz_type = 'COMMISSION'"));
+        assertEquals(0, bd("-18.00").compareTo(dec(
+                "SELECT available_balance FROM biz_commission_account WHERE id = 9403")));
+
+        // 显式声明 RESIGNATION 但仍有未划转门店 → 422 拒绝，不迁移任何门店
+        HttpResponse<String> invalidResignation = postJson("/api/v1/admin/customers/handover",
+                "{\"fromSalesmanId\":9111,\"toSalesmanId\":9112,\"storeIds\":[9231],"
+                        + "\"mode\":\"RESIGNATION\"}", managerToken);
+        assertEquals(422, invalidResignation.statusCode(), invalidResignation.body());
+        assertEquals("STORE_422_001", parse(invalidResignation.body()).path("code").asText());
+        assertEquals(Long.valueOf(9111L), salesmanIdOf(9231L));
+        assertEquals(Long.valueOf(9111L), salesmanIdOf(9232L));
     }
 }

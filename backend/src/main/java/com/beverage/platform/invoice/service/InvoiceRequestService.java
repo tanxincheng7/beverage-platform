@@ -51,27 +51,27 @@ import tools.jackson.databind.json.JsonMapper;
 public class InvoiceRequestService {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
-    private static final Set<String> ELIGIBLE_STATUSES = Set.of(
-            OrderStatus.PAID_WAIT_PICK.name(), OrderStatus.PICKING.name(), OrderStatus.SHIPPED.name(),
-            OrderStatus.RECEIVED.name(), OrderStatus.COMPLETED.name());
+    private static final Set<String> ELIGIBLE_STATUSES = InvoiceOrderAmountGuard.ELIGIBLE_STATUSES;
     private static final int MAX_PDF_BYTES = 10 * 1024 * 1024;
 
     private final InvoiceRequestMapper requestMapper;
     private final InvoiceRequestOrderMapper requestOrderMapper;
     private final InvoiceTitleMapper titleMapper;
     private final InvoiceTxService invoiceTxService;
+    private final InvoiceOrderAmountGuard orderAmountGuard;
     private final ObjectStorageSpi objectStorage;
     private final JsonMapper jsonMapper;
     private final JdbcTemplate jdbcTemplate;
 
     public InvoiceRequestService(InvoiceRequestMapper requestMapper, InvoiceRequestOrderMapper requestOrderMapper,
                                  InvoiceTitleMapper titleMapper, InvoiceTxService invoiceTxService,
-                                 ObjectStorageSpi objectStorage, JsonMapper jsonMapper,
-                                 JdbcTemplate jdbcTemplate) {
+                                 InvoiceOrderAmountGuard orderAmountGuard, ObjectStorageSpi objectStorage,
+                                 JsonMapper jsonMapper, JdbcTemplate jdbcTemplate) {
         this.requestMapper = requestMapper;
         this.requestOrderMapper = requestOrderMapper;
         this.titleMapper = titleMapper;
         this.invoiceTxService = invoiceTxService;
+        this.orderAmountGuard = orderAmountGuard;
         this.objectStorage = objectStorage;
         this.jsonMapper = jsonMapper;
         this.jdbcTemplate = jdbcTemplate;
@@ -132,6 +132,7 @@ public class InvoiceRequestService {
             if (!ELIGIBLE_STATUSES.contains(status)) {
                 throw new BizException(InvoiceErrorCode.TITLE_OR_AMOUNT_INVALID, "订单未支付/已出库或状态不允许开票");
             }
+            orderAmountGuard.ensureNoInflightReturn(orderId);
             BigDecimal totalAmount = (BigDecimal) row.get("total_amount");
             BigDecimal refunded = row.get("refunded_amount") == null
                     ? BigDecimal.ZERO : (BigDecimal) row.get("refunded_amount");
@@ -225,6 +226,11 @@ public class InvoiceRequestService {
         if (req == null) {
             throw new BizException(InvoiceErrorCode.TITLE_NOT_FOUND, "开票申请不存在");
         }
+        if (InvoiceRequestStatus.REJECTED.name().equals(req.getStatus())
+                || InvoiceRequestStatus.ISSUED.name().equals(req.getStatus())) {
+            throw new BizException(InvoiceErrorCode.ORDER_INVOICED_OR_STATUS_INVALID);
+        }
+        orderAmountGuard.ensureStillInvoiceable(req);
         if (InvoiceRequestStatus.PROCESSING.name().equals(req.getStatus())) {
             return InvoiceServiceImplSupport.toVo(req, jsonMapper);
         }
@@ -245,6 +251,9 @@ public class InvoiceRequestService {
         String no = trimToNull(invoiceNo);
         if (no == null) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "invoiceNo 不能为空");
+        }
+        if (no.length() > 64) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "invoiceNo 不能超过 64 字符");
         }
         InvoiceRequest req = id == null ? null : requestMapper.selectById(id);
         if (req == null) {
