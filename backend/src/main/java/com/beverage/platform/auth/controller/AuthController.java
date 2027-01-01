@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.beverage.platform.auth.dto.LoginRequest;
 import com.beverage.platform.auth.dto.LoginVo;
+import com.beverage.platform.auth.dto.MeVo;
 import com.beverage.platform.auth.dto.SmokeVo;
 import com.beverage.platform.auth.dto.SwitchStoreRequest;
 import com.beverage.platform.auth.facade.StoreAuthFacade;
@@ -49,6 +50,14 @@ public class AuthController {
     public ApiResult<Void> logout() {
         authService.logout();
         return ApiResult.ok();
+    }
+
+    @Operation(summary = "当前登录用户基础信息与角色列表（供管理后台按角色过滤菜单/路由）")
+    @GetMapping("/me")
+    public ApiResult<MeVo> me() {
+        long loginId = StpUtil.getLoginIdAsLong();
+        String nickname = StpUtil.getSession().getString("nickname");
+        return ApiResult.ok(new MeVo(loginId, nickname, StpUtil.getRoleList()));
     }
 
     @Operation(summary = "Boot 4.1.3 + Sa-Token + Redis + Jackson 3 冒烟接口（需权限 auth:smoke）")

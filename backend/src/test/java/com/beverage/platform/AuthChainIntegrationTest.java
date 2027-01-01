@@ -41,6 +41,14 @@ class AuthChainIntegrationTest extends BaseIntegrationTest {
         assertEquals("冒烟-有权限用户", body.path("data").path("nickname").asText(), "Session 中的 nickname 应可读取");
         assertEquals(token, body.path("data").path("tokenValue").asText());
 
+        // 3.1) 当前登录用户信息与角色列表（管理后台按角色过滤菜单/路由）
+        HttpResponse<String> me = get("/api/v1/auth/me", token);
+        assertEquals(200, me.statusCode(), me.body());
+        JsonNode meData = parse(me.body()).path("data");
+        assertEquals(USER_WITH_PERM_ID, meData.path("userId").asLong());
+        assertEquals("冒烟-有权限用户", meData.path("nickname").asText());
+        assertTrue(meData.path("roles").toString().contains("SMOKE_TEST_ROLE"), me.body());
+
         // 4) 登出：Redis 会话键被删除，旧 token 失效
         HttpResponse<String> logout = postEmpty("/api/v1/auth/logout", token);
         assertEquals(200, logout.statusCode(), logout.body());

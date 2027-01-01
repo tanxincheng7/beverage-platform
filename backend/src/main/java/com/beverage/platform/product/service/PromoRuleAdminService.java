@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.beverage.platform.common.enums.GiftRuleType;
 import com.beverage.platform.common.enums.PromoRuleStatus;
@@ -63,7 +64,25 @@ public class PromoRuleAdminService {
         }
         applyFields(existing, req);
         existing.setUpdateBy(StpUtil.getLoginIdAsLong());
-        promoGiftRuleMapper.updateById(existing);
+        // 显式全量 set（含 null）：允许清空 maxGiftQty/startTime/endTime/mainSkuId/remark 及切换规则类型，
+        // 避免全局 NOT_NULL 策略下 updateById 跳过 null 字段导致旧值残留（对齐 docs/api/product.md 全量更新口径）
+        promoGiftRuleMapper.update(null, new LambdaUpdateWrapper<PromoGiftRule>()
+                .eq(PromoGiftRule::getId, id)
+                .set(PromoGiftRule::getName, existing.getName())
+                .set(PromoGiftRule::getRuleType, existing.getRuleType())
+                .set(PromoGiftRule::getMainSkuId, existing.getMainSkuId())
+                .set(PromoGiftRule::getGiftSkuId, existing.getGiftSkuId())
+                .set(PromoGiftRule::getThresholdQty, existing.getThresholdQty())
+                .set(PromoGiftRule::getThresholdAmount, existing.getThresholdAmount())
+                .set(PromoGiftRule::getGiftQty, existing.getGiftQty())
+                .set(PromoGiftRule::getPerTier, existing.getPerTier())
+                .set(PromoGiftRule::getMaxGiftQty, existing.getMaxGiftQty())
+                .set(PromoGiftRule::getStartTime, existing.getStartTime())
+                .set(PromoGiftRule::getEndTime, existing.getEndTime())
+                .set(PromoGiftRule::getPriority, existing.getPriority())
+                .set(PromoGiftRule::getStatus, existing.getStatus())
+                .set(PromoGiftRule::getRemark, existing.getRemark())
+                .set(PromoGiftRule::getUpdateBy, existing.getUpdateBy()));
         return PromoRuleVo.from(promoGiftRuleMapper.selectById(id));
     }
 
