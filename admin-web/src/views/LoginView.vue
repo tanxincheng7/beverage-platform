@@ -82,10 +82,7 @@ async function handleSubmit(): Promise<void> {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background:
-    radial-gradient(circle at 15% 20%, rgba(37, 99, 235, 0.18), transparent 42%),
-    radial-gradient(circle at 85% 80%, rgba(14, 165, 233, 0.16), transparent 40%),
-    var(--color-bg-page);
+  background: var(--bg-page);
 }
 
 .login-panel {
@@ -109,7 +106,7 @@ async function handleSubmit(): Promise<void> {
   height: 44px;
   border-radius: var(--radius-md);
   background: var(--color-primary);
-  color: #fff;
+  color: var(--gray-0);
   font-size: 22px;
   font-weight: 600;
   display: flex;

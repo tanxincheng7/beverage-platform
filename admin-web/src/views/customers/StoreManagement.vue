@@ -6,6 +6,7 @@ import { Refresh, Search } from '@element-plus/icons-vue'
 import { assignSalesman, auditStore, getAdminStore, handoverStores, listAdminStores } from '@/api/customers'
 import type { HandoverMode, HandoverPayload, StoreDetailVo } from '@/types/customer'
 import { useAuthStore } from '@/stores/auth'
+import { ROLE } from '@/types/auth'
 import { cityLabel, CITIES, PROVINCES, provinceLabel } from '@/utils/regions'
 import { idText, isValidId, splitIds, text, toPayloadId } from '@/utils/format'
 
@@ -354,8 +355,8 @@ async function submitHandover(): Promise<void> {
   }
 }
 
-const canAudit = computed(() => auth.hasRole(['SUPER_ADMIN', 'ADMIN']))
-const canHandover = computed(() => auth.hasRole(['SUPER_ADMIN', 'SALES_MANAGER']))
+const canAudit = computed(() => auth.hasRole([ROLE.SUPER_ADMIN, ROLE.ADMIN]))
+const canHandover = computed(() => auth.hasRole([ROLE.SUPER_ADMIN, ROLE.SALES_MANAGER]))
 
 onMounted(() => {
   void fetchStores()
