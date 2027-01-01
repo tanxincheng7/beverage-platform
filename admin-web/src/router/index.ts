@@ -2,6 +2,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { pinia } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { layoutChildren } from './routes'
+import { ROLE } from '@/types/auth'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -11,7 +12,6 @@ declare module 'vue-router' {
     group?: string
     groupOrder?: number
     public?: boolean
-    placeholder?: boolean
     description?: string
   }
 }
@@ -22,6 +22,15 @@ const routes: RouteRecordRaw[] = [
     name: 'Login',
     component: () => import('@/views/LoginView.vue'),
     meta: { title: '登录', public: true }
+  },
+  {
+    path: '/print/delivery-slip/:orderId',
+    name: 'DeliverySlipPrint',
+    component: () => import('@/views/orders/DeliverySlipPrint.vue'),
+    meta: {
+      title: '三联送货单打印',
+      roles: [ROLE.SUPER_ADMIN, ROLE.ADMIN, ROLE.WAREHOUSE]
+    }
   },
   {
     path: '/',

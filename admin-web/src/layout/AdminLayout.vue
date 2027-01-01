@@ -66,7 +66,11 @@ async function handleLogout(): Promise<void> {
 
 <template>
   <el-container class="admin-layout">
-    <el-aside :width="collapsed ? 'var(--layout-sidebar-collapsed-width)' : 'var(--layout-sidebar-width)'" class="sidebar">
+    <el-aside
+      :width="collapsed ? 'var(--sidebar-w-collapsed)' : 'var(--sidebar-w)'"
+      class="sidebar app-sidebar"
+      :class="{ 'is-collapsed': collapsed }"
+    >
       <div class="logo">
         <span class="logo-mark">饮</span>
         <span v-if="!collapsed" class="logo-text">饮料订货管理后台</span>
@@ -77,9 +81,6 @@ async function handleLogout(): Promise<void> {
           :collapse="collapsed"
           :collapse-transition="false"
           router
-          background-color="transparent"
-          text-color="var(--layout-sidebar-text)"
-          active-text-color="var(--layout-sidebar-text-active)"
           class="side-menu"
         >
           <el-sub-menu v-for="group in menuGroups" :key="group.title" :index="group.title">
@@ -97,7 +98,7 @@ async function handleLogout(): Promise<void> {
     </el-aside>
 
     <el-container class="main-container">
-      <el-header class="topbar">
+      <el-header class="topbar app-topbar">
         <div class="topbar-left">
           <el-button text circle :aria-label="collapsed ? '展开菜单' : '收起菜单'" @click="collapsed = !collapsed">
             <el-icon :size="18"><Expand v-if="collapsed" /><Fold v-else /></el-icon>
@@ -112,7 +113,7 @@ async function handleLogout(): Promise<void> {
           <el-button text type="primary" :icon="SwitchButton" @click="handleLogout">退出登录</el-button>
         </div>
       </el-header>
-      <el-main class="content">
+      <el-main class="content app-content">
         <router-view />
       </el-main>
     </el-container>
@@ -126,22 +127,21 @@ async function handleLogout(): Promise<void> {
 }
 
 .sidebar {
-  background: var(--layout-sidebar-bg);
-  color: var(--layout-sidebar-text);
   display: flex;
   flex-direction: column;
-  transition: width 0.2s ease;
+  transition: width 0.2s var(--ease-in-out);
   overflow: hidden;
 }
 
 .logo {
-  height: var(--layout-topbar-height);
+  height: var(--topbar-h);
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 0 14px;
-  background: var(--layout-logo-bg);
-  color: #fff;
+  background: var(--bg-surface);
+  color: var(--text-1);
+  border-bottom: 1px solid var(--border-subtle);
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -153,13 +153,15 @@ async function handleLogout(): Promise<void> {
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: var(--radius-sm);
-  background: var(--color-primary);
+  border-radius: var(--r-sm);
+  background: var(--brand-600);
+  color: var(--gray-0);
   font-size: 15px;
+  box-shadow: var(--shadow-brand);
 }
 
 .logo-text {
-  font-size: 15px;
+  font-size: var(--fs-16);
   letter-spacing: 0.5px;
 }
 
@@ -171,30 +173,15 @@ async function handleLogout(): Promise<void> {
   border-right: none;
 }
 
-.side-menu :deep(.el-sub-menu__title:hover),
-.side-menu :deep(.el-menu-item:hover) {
-  background-color: var(--layout-sidebar-bg-hover);
-}
-
-.side-menu :deep(.el-menu-item.is-active) {
-  background-color: var(--layout-sidebar-active-bg);
-  color: var(--layout-sidebar-text-active);
-}
-
 .main-container {
   min-width: 0;
   flex-direction: column;
 }
 
 .topbar {
-  height: var(--layout-topbar-height);
-  background: var(--layout-topbar-bg);
-  color: var(--layout-topbar-text);
-  border-bottom: 1px solid var(--layout-topbar-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px;
   gap: 12px;
 }
 
@@ -207,22 +194,22 @@ async function handleLogout(): Promise<void> {
 }
 
 .current-title {
-  font-size: var(--font-size-lg);
+  font-size: var(--fs-16);
   font-weight: 600;
+  color: var(--text-1);
 }
 
 .user-name {
   font-weight: 500;
-  color: var(--color-text-primary);
+  color: var(--text-1);
+  font-size: var(--fs-13);
 }
 
 .role-tag {
-  border-radius: var(--radius-pill);
+  border-radius: var(--r-full);
 }
 
 .content {
-  background: var(--color-bg-page);
-  padding: var(--space-5);
   overflow: auto;
 }
 </style>

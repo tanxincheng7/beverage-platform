@@ -155,3 +155,64 @@ export function del<T>(url: string): Promise<T> {
 export function postForm<T>(url: string, formData: FormData): Promise<T> {
   return request<T>({ method: 'POST', url, data: formData })
 }
+
+export interface DownloadResult {
+  blob: Blob
+  filename: string | null
+}
+
+/** 下载二进制文件（Excel 导出等）：统一处理 401/错误 JSON 响应与 Content-Disposition 文件名 */
+export async function downloadBlob(url: string, params?: Record<string, unknown>): Promise<DownloadResult> {
+  try {
+    const res = await http.request<Blob>({
+      method: 'GET',
+      url,
+      params,
+      responseType: 'blob',
+      transformResponse: [(raw: unknown) => raw]
+    })
+    const disposition = (res.headers['content-disposition'] as string | undefined) ?? null
+    let filename: string | null = null
+    if (disposition) {
+      const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)
+      if (star?.[1]) {
+        try {
+          filename = decodeURIComponent(star[1])
+        } catch {
+          filename = star[1]
+        }
+      } else {
+        const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)
+        if (plain?.[1]) {
+          filename = plain[1]
+        }
+      }
+    }
+    return { blob: res.data, filename }
+  } catch (err) {
+    const axiosErr = err as AxiosError<Blob | ApiResult<unknown>>
+    const status = axiosErr.response?.status
+    let code: string | undefined
+    let message = '下载失败，请稍后重试'
+    const data = axiosErr.response?.data
+    if (data instanceof Blob) {
+      try {
+        const parsed = JSON.parse(await data.text()) as ApiResult<unknown>
+        code = parsed.code
+        message = parsed.message || message
+      } catch {
+        // 非 JSON 错误体
+      }
+    } else if (data && typeof data === 'object' && 'message' in data) {
+      const api = data as ApiResult<unknown>
+      code = api.code
+      message = api.message || message
+    }
+    if (status === 401 && code === 'AUTH_401_001') {
+      handleUnauthorized()
+    } else {
+      toastError(code, message)
+    }
+    throw new ApiError(message, code, status)
+  }
+}
