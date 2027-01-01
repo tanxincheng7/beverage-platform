@@ -45,6 +45,10 @@
 - 响应 `data`：同 `StoreContext`。
 - 错误码：`AUTH_401_001`；`AUTH_403_003`（无任何启用成员关系）。
 
+### 1.2.1 `GET /api/v1/auth/me`（Sprint 3 管理后台补充）
+- 鉴权：登录即可（`SaInterceptor` 全局登录校验，未登录 `401 AUTH_401_001`）。
+- 响应 `data`（`MeVo`）：`{ "userId": 9001, "nickname": "...", "roles": ["SUPER_ADMIN", "ADMIN"] }`；`roles` 实时取自 `sys_user_role`/`sys_role`（与 Sa-Token `StpInterface.getRoleList` 一致）；管理后台用于登录后拉取当前用户角色并按角色过滤侧边栏菜单与路由守卫。
+
 ### 1.3 门店成员注解（供各业务模块 Controller 使用）
 - `@RequireStoreMember`：要求当前请求存在可用门店上下文（启用成员关系），否则抛 `AUTH_403_003`。
 - `@RequireStoreOwner`：在 `@RequireStoreMember` 基础上要求 `memberRole = OWNER`，否则抛 `AUTH_403_002`。

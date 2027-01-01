@@ -80,7 +80,7 @@
   ```
   - `BUY_X_GIFT_Y`：`thresholdQty` 必填 ≥1（`thresholdAmount` 忽略为空）；`FULL_AMOUNT_GIFT`：`thresholdAmount` 必填 >0（两位小数，`thresholdQty` 忽略为空）。
   - `giftSkuId` 必须存在（`404 PRODUCT_404_001`）且 `giftSkuId != mainSkuId`；`mainSkuId` 空表示适用全部主品；`giftQty` ≥ 1；`stackable` 缺省 `true`（映射 `per_tier` 1/0）；`maxGiftQty` 若提供 ≥1；`startTime/endTime` 若同时提供必须 `startTime <= endTime`；`status` 缺省 `ENABLED`；配置不合法统一 `422 PRODUCT_422_005`。
-- `PUT /api/v1/admin/products/promo-rules/{id}` — 全量更新同创建校验；不存在 `404 PRODUCT_404_003`。
+- `PUT /api/v1/admin/products/promo-rules/{id}` — 全量更新同创建校验；不存在 `404 PRODUCT_404_003`。显式全量落库：允许传入 `null` 清空可空字段（`mainSkuId`/`maxGiftQty`/`startTime`/`endTime`/`remark` 等），切换 `ruleType` 时未使用门槛字段置空。
 - `POST /api/v1/admin/products/promo-rules/batch-delete` — `{ "ids": [] }`。
 
 ## 2. 门店端接口（`/api/v1/store/**`，`@RequireStoreMember`，当前门店来自服务端 `StoreContext`）

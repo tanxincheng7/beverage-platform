@@ -271,6 +271,32 @@ class ProductPromoGiftIntegrationTest extends ProductIntegrationTestSupport {
         assertEquals(200, updated.statusCode(), updated.body());
         assertEquals("合法规则-改名", parse(updated.body()).path("data").path("name").asText());
 
+        // 全量更新：显式 null 允许清空可空字段并切换规则类型（不被全局 NOT_NULL 策略保留旧值）
+        String full = "{\"name\":\"全量规则\",\"ruleType\":\"BUY_X_GIFT_Y\",\"mainSkuId\":" + MAIN_B
+                + ",\"giftSkuId\":" + GIFT + ",\"thresholdQty\":5,\"giftQty\":2,\"maxGiftQty\":3,"
+                + "\"startTime\":\"2027-01-01 00:00:00\",\"endTime\":\"2027-12-31 23:59:59\",\"remark\":\"旧备注\"}";
+        HttpResponse<String> createdFull = postJson("/api/v1/admin/products/promo-rules", full, adminToken);
+        assertEquals(200, createdFull.statusCode(), createdFull.body());
+        long fullId = parse(createdFull.body()).path("data").path("id").asLong();
+        String cleared = "{\"name\":\"全量规则\",\"ruleType\":\"FULL_AMOUNT_GIFT\",\"mainSkuId\":null,\"giftSkuId\":"
+                + GIFT + ",\"thresholdAmount\":\"100.00\",\"giftQty\":1,\"maxGiftQty\":null,"
+                + "\"startTime\":null,\"endTime\":null,\"remark\":null}";
+        HttpResponse<String> clearedResp = putJson("/api/v1/admin/products/promo-rules/" + fullId, cleared, adminToken);
+        assertEquals(200, clearedResp.statusCode(), clearedResp.body());
+        java.util.Map<String, Object> clearedRow = jdbcTemplate.queryForMap(
+                "SELECT rule_type, main_sku_id, threshold_qty, threshold_amount, max_gift_qty, start_time, end_time, remark "
+                        + "FROM biz_promo_gift_rule WHERE id = ?", fullId);
+        assertEquals("FULL_AMOUNT_GIFT", clearedRow.get("rule_type"));
+        assertEquals(null, clearedRow.get("main_sku_id"));
+        assertEquals(null, clearedRow.get("threshold_qty"));
+        assertEquals(0, new BigDecimal("100.00").compareTo((BigDecimal) clearedRow.get("threshold_amount")));
+        assertEquals(null, clearedRow.get("max_gift_qty"));
+        assertEquals(null, clearedRow.get("start_time"));
+        assertEquals(null, clearedRow.get("end_time"));
+        assertEquals(null, clearedRow.get("remark"));
+        assertEquals(200, postJson("/api/v1/admin/products/promo-rules/batch-delete",
+                "{\"ids\":[" + fullId + "]}", adminToken).statusCode());
+
         // 删除后列表不再包含
         assertEquals(200, postJson("/api/v1/admin/products/promo-rules/batch-delete",
                 "{\"ids\":[" + ruleId + "]}", adminToken).statusCode());
