@@ -177,18 +177,21 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
   - `SUCCESS` → 走与回调相同的幂等入账路径（`biz_notify_log` 幂等键 `pay:notify:{channel}:{transactionId}`）：订单仍 `WAIT_PAY` 时进入 `PAID_WAIT_PICK`；订单已 `CANCELLED`/已由其他方式支付时触发迟到支付自动原路退款（`refund:late-pay:{paymentId}`）；
   - `CLOSED` → CAS 置支付单 `CLOSED`（写 `close_time`）；
   - `NOTPAY/PROCESSING` 或查单异常 → 保持 `PAYING` 待下次重试。
-- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type='ORDER'`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、**不存在任何 `biz_refund_record(payment_id = p.id)`**，且满足任一异常：
-  - (a) 关联订单 `CANCELLED`（`EXISTS biz_order.status='CANCELLED'`）；
-  - (b) 同订单存在另一笔更早的 `SUCCESS/REFUNDED` 支付单（`EXISTS biz_payment_record p2 WHERE p2.order_id = p.order_id AND p2.id < p.id AND p2.biz_type = 'ORDER'`）；**但订单处于 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 多支付单歧义态时不在 SQL 内自动退还**；
-  - (c) 订单处于 `REFUNDING` **且仅限整单取消秒退类型 `cancel_type = 'SELF_INSTANT_REFUND'`**（严禁误退 Sprint 2 部分退货 `AFTER_SALE_REFUND`）、订单 `update_time < NOW() - 2 分钟`（2 分钟缓冲，避免与正常同步 `createRefundAndTrigger` 竞态）、且该订单下 `SUCCESS/REFUNDED` 支付单恰好 1 笔。
-  - 过滤条件全部下推 SQL 并单批 `LIMIT 200`；幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；重复执行幂等不双退。
+- `int compensateLatePaidPaymentsWithoutRefund()`（兜底扫描）：扫描 `biz_type IN ('ORDER','CREDIT_REPAY')`、`status='SUCCESS'`、线上渠道（`WECHAT_JSAPI/WECHAT_APP/ALIPAY_APP`）、**不存在任何有效退款** `biz_refund_record(status IN ('PENDING','PROCESSING','SUCCESS'))`（仅 `FAILED` 的历史尝试不再屏蔽扫描，由 `RefundService.triggerLatePaymentRefund` 受控重试），且满足任一异常：
+  - (a) `ORDER` 关联订单 `CANCELLED`（`EXISTS biz_order.status='CANCELLED'`）；
+  - (b) `ORDER` 同订单存在另一笔更早的**有效成功**支付单（`EXISTS biz_payment_record p2 WHERE p2.order_id = p.order_id AND p2.id < p.id AND p2.biz_type = 'ORDER' AND p2.status = 'SUCCESS'`，且 `p2` 不存在 `refund_type='ORIGINAL' AND status='SUCCESS' AND refund_amount >= p2.amount` 的原路全额退款；**已 `REFUNDED` 的 P1 绝不能作为把 P2 也退掉的理由**）；**但订单处于 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 多支付单歧义态时不在 SQL 内自动退还**；
+  - (c) `ORDER` 订单处于 `REFUNDING` **且仅限整单取消秒退类型 `cancel_type = 'SELF_INSTANT_REFUND'`**（严禁误退 Sprint 2 部分退货 `AFTER_SALE_REFUND`）、订单 `update_time < NOW() - 2 分钟`（2 分钟缓冲，避免与正常同步 `createRefundAndTrigger` 竞态）、且该订单下 `SUCCESS/REFUNDED` 支付单恰好 1 笔；若该支付单已存在 `FAILED` 的 `order:instant-refund:{orderId}` 退款，同样由查单后受控重试路径接管，新尝试沿用 `refund:late-pay:{paymentId}:{seq}` / `{paymentNo}:late:{seq}`（`seq = 现有退款记录数 + 1`，保留旧 FAILED 行审计）；
+  - (d) `CREDIT_REPAY` 同还款单存在另一笔更早的**有效成功**支付单（同上 `p2.status='SUCCESS'` 且无原路全额成功退款、且 `p2` 无迟到/重复自动退款记录），且当前支付单 `p` 不是还款单实际核销绑定的主支付（`NOT EXISTS biz_credit_repayment cr WHERE cr.id = p.order_id AND cr.payment_id = p.id`）。
+  - (e) 当前支付单 `p` 自身已存在 `FAILED` 的迟到/重复扣款自动退款记录（`refund:late-pay:%`）——覆盖“较早生成的迟到单 P1（id 小）首次自动退款 FAILED”方向，供受控重试与超限告警（`CREDIT_REPAY` 实际核销主支付除外）；
+  - 判定“更早有效支付单 p2”时，除 `p2.status = 'SUCCESS'` 且无 `ORIGINAL + SUCCESS + refund_amount >= p2.amount` 原路全额退款外，还必须排除 `p2` 自身已存在任意状态迟到/重复扣款自动退款（`idempotent_key LIKE 'refund:late-pay:%'` 或 `return_id IS NULL AND biz_type IN ('ORDER_CANCEL','CREDIT_REPAY')`）——避免迟到单 P1 的自动退款处于 `PENDING/PROCESSING/FAILED` 时把真正入账的主支付 P2 误判为重复单再次退款。
+  - 过滤条件全部下推 SQL 并单批 `LIMIT 200`；无记录时幂等补建 PENDING 自动退款单（`refund:late-pay:{paymentId}`，按 `payment_id` 核验上限）并推进渠道退款发送；已存在 `FAILED` 尝试时复用 `RefundService.triggerLatePaymentRefund`：先 `queryRefund` 旧 `out_refund_no`，渠道 `SUCCESS` 收敛旧单、`PROCESSING` 标记处理中；确认未成功（`NOT_FOUND/CLOSED/ABNORMAL`）且 `retry_count < 5` 时派生新尝试 `out_refund_no={paymentNo}:late:{seq}`、`idempotent_key=refund:late-pay:{paymentId}:{seq}`（`seq` 从 2 起，旧 `FAILED` 行保留审计）；`retry_count >= 5` 停止自动重试并打印 `ERROR ALERT late payment auto refund exhausted ... reason=LATE_REFUND_MAX_AUTO_RETRY`（`casFailed` 将 `last_retry_time` 置空后，首次扫描即告警；同一 FAILED 尝试按 `last_retry_time` 6 小时冷却去重，避免每次调度重复刷告警）；渠道查单异常降级 debug 不消耗重试预算；重复执行幂等不双退。
   - 只读歧义告警：对 `REFUNDING + cancel_type='SELF_INSTANT_REFUND'` 且存在 `>= 2` 笔 `SUCCESS/REFUNDED`（`biz_type=ORDER`）支付单、其中任一支付单缺少足额成功退款的极端异常单，打印 `ERROR` 结构化告警（`ALERT ambiguous refunding order ... orderId/successPaymentCount/reason`，不含敏感明文，扫描 `LIMIT 200`）提示人工介入，**不盲退、不新增 OrderStatus 枚举**。
 - 调度入口：`job.scheduler.PlatformMaintenanceScheduler` 通过 `payment.facade.PaymentCompensationFacade` 定时调用 `compensateStalePayments`（每 2 分钟）/ `compensateStaleRefunds`（每 2 分钟）/ `compensateLatePaidPaymentsWithoutRefund`（每 5 分钟），任务入口 MySQL `GET_LOCK('job:<name>', 0)` 多实例互斥并在 `finally` 释放。
 - `int compensateStaleRefunds(LocalDateTime now)`：扫描 `status IN ('PENDING','PROCESSING') AND update_time <= now - 3min` 的退款单（含提交后崩溃未发出的 `PENDING`）：
   - 先 `queryRefund(outRefundNo)`：`SUCCESS` → 幂等完结（累计退款 + `markRefundCompleted`）；`PROCESSING` → 更新为 `PROCESSING`；`CLOSED/ABNORMAL` → `FAILED`；`NOT_FOUND` → 以**相同 `out_refund_no`** 重试 `refund`；
   - 网关异常 → `retry_count + 1`、`last_retry_time=now`、保持原状态，**同一退款单绝不换号重退**。
 
-> 说明：若渠道退款结果/查单为 `FAILED`，`biz_refund_record` 进入既有 `FAILED` 终态，不再由补偿任务自动换号重试；售后退货单保持就绪态并需人工核对处置（详见 `docs/api/return.md` §5）。
+> 说明：渠道退款结果/查单为 `CLOSED/ABNORMAL` 时 `biz_refund_record` 进入 `FAILED`。迟到/重复扣款自动退款可经 `RefundService.triggerLatePaymentRefund` 受控重试（先查单确认未成功再派生 `:late:{seq}` 新尝试，`retry_count >= 5` 停止并 ALERT）；售后退货退款先查单再按 `returnNo:R{attemptSeq}` 受控重试（见 `docs/api/return.md` §5）；`CLOSED` 为终态不自动重试。
 
 ### 6.3 幂等键汇总
 
@@ -198,7 +201,7 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
 | 赊销还款线上支付（Sprint 2 Task 2.1） | `pay:{repaymentNo}:{channel}:{attemptNo}`（`biz_type=CREDIT_REPAY`，`order_id=repaymentId`、`order_no=repaymentNo`） |
 | 支付回调/补偿入账 | `pay:notify:{channel}:{transactionId}`（`biz_notify_log.idempotent_key`） |
 | 退款回调入账 | `pay:notify:{channel}:refund:{outRefundNo}`（`biz_notify_log.idempotent_key`） |
-| 迟到支付自动退款 | `refund:late-pay:{paymentId}`（`biz_refund_record.idempotent_key`；`out_refund_no = {paymentNo}:late`） |
+| 迟到支付自动退款 | `refund:late-pay:{paymentId}`（`biz_refund_record.idempotent_key`；`out_refund_no = {paymentNo}:late`）；受控重试派生 `refund:late-pay:{paymentId}:{seq}`（`out_refund_no = {paymentNo}:late:{seq}`，`seq` 从 2 起） |
 | 自助秒退退款单 | `order:instant-refund:{orderId}`（`biz_refund_record.idempotent_key`） |
 | 通用退款单 | 调用方传入 `refund:{returnId}:{refundType}` 等确定性键；`out_refund_no` 唯一索引二次兜底 |
 

@@ -48,7 +48,7 @@ stateDiagram-v2
 
 - 允许提交售后的订单状态：`PAID_WAIT_PICK`、`PICKING`、`SHIPPED`、`RECEIVED`、`COMPLETED`；其余状态 `409 RETURN_409_001`。
 - **未出库订单限制**：`RETURN_GOODS` 仅允许 `SHIPPED`/`RECEIVED`/`COMPLETED`（已实际出库）订单提交，`PAID_WAIT_PICK`/`PICKING` 未出库订单提交 `RETURN_GOODS` → `409 RETURN_409_001`；未出库订单仅支持 `DAMAGE_REFUND` 等仅退款售后，且完结时**严禁调用 `returnGoodIn`/`returnScrapIn`**，必须按本次退回数量（全单退清按全部明细剩余锁库，含赠品）调用 `WarehouseStockFacade.releaseStocks` 将 `locked_qty` 释放回 `available_qty`。
-- **开票反向保护**：订单存在 `SUBMITTED`/`PROCESSING`/`ISSUED` 有效开票申请时，提交或审核通过退货均 `409 RETURN_409_001`（提示先驳回待开票申请或线下红冲处理）。
+- **开票反向保护**：订单存在 `SUBMITTED`/`PROCESSING`/`ISSUED` 有效开票申请时，提交或审核通过退货均 `409 RETURN_409_001`（提示：`SUBMITTED/PROCESSING` 请财务驳回开票申请；`ISSUED` 请财务先录入红字发票执行红冲 `POST /api/v1/admin/invoices/{id}/red-flush` 后再申请售后）。
 - **在途售后拦截履约**：订单存在 `PENDING`/`APPROVED`/`GOODS_RECEIVED` 在途售后单时，`startPicking`/`ship` 均 `409 ORDER_409_001`；出库仅按明细剩余可发数量 `qty - refunded_qty` 扣减锁定库存，若剩余可发为 0 阻断出库。
 - 审核通过 / 仓库收货 / 财务结算 / 线上退款回调完成等后续状态流转入口，均在锁定订单行后重新校验订单状态仍处于上述允许集合（且排除 `CANCELLED/REFUNDING/REFUNDED`），否则 `409 RETURN_409_001`，防止订单在退货 `PENDING` 期间被取消后凭空退款/入预存。
 - 反向保护：订单存在 `PENDING/APPROVED/GOODS_RECEIVED` 在途退货，或存在 `COMPLETED` 售后单/已发生售后退款（`refunded_amount > 0`）时，`PAID_WAIT_PICK` 订单禁止门店自助取消/秒退（`OrderCancelTxProcessor` 锁订单行后校验 → `409 ORDER_409_001`，引导走后台售后处理）；仅在售后退货处于 `PENDING` 且被门店撤回（`CANCELLED`）/被驳回（`REJECTED`）、占用释放且无其他售后记录时，方可恢复自助取消。
@@ -184,7 +184,7 @@ FreightRefund = (wholeOrder AND 该订单历史退货从未退过运费(freight_
 
 - 订单 `refunded_amount` 原子上限：`UPDATE biz_order SET refunded_amount = refunded_amount + #{amount}, version = version + 1 WHERE id = #{id} AND deleted = 0 AND refunded_amount + #{amount} <= paid_amount`，影响行数必须 `== 1`，否则 `409 RETURN_409_002`。线上路由在就绪事务内预占，其他路由在完成事务内累加。
 - 部分退款不得把订单状态改为 `REFUNDED`；`PaymentNotifyTxService.settleRefundSuccess` 仅在 `refund.returnId IS NULL AND order.status='REFUNDING'` 时调用 `markRefundCompleted`（整单自助秒退），售后退货退款（`returnId != null`，`biz_type IS RETURN_GOODS/DAMAGE_REFUND`）只调用 `ReturnRefundCompletedHook`。
-- 线上就绪态重试：`approve`（`DAMAGE_REFUND + APPROVED + refund_type=ORIGINAL`）与 `receive`（`RETURN_GOODS + GOODS_RECEIVED + refund_type=ORIGINAL`）幂等重试时重新返回线上退款触发数据；`RefundService.triggerAfterSaleRefund` 对已存在 `SUCCESS` 退款直接返回，对 `PENDING/PROCESSING` 沿原尝试幂等推进；若旧尝试为 `FAILED/CLOSED`，先调用渠道 `queryRefund` 查询旧 `out_refund_no`，渠道实际 `SUCCESS` 则直接收敛旧单为 `SUCCESS`（绝不重复退款），`PROCESSING` 则标记处理中等补偿，仅确认 `NOT_FOUND/CLOSED/ABNORMAL` 才派生新尝试 `out_refund_no=returnNo+":R"+attemptSeq`、`idempotent_key=refund:{returnId}:ORIGINAL:{attemptSeq}` 并保留旧 `FAILED` 行审计；亦可通过后台 `POST /api/v1/admin/returns/{id}/retry-refund` 受控重试。
+- 线上就绪态重试：`approve`（`DAMAGE_REFUND + APPROVED + refund_type=ORIGINAL`）与 `receive`（`RETURN_GOODS + GOODS_RECEIVED + refund_type=ORIGINAL`）幂等重试时重新返回线上退款触发数据；`RefundService.triggerAfterSaleRefund` 对已存在 `SUCCESS` 退款直接返回，对 `PENDING/PROCESSING` 沿原尝试幂等推进；若旧尝试为 `FAILED`（`CLOSED` 为终态不再自动重试），先调用渠道 `queryRefund` 查询旧 `out_refund_no`，渠道实际 `SUCCESS` 则直接收敛旧单为 `SUCCESS`（绝不重复退款），`PROCESSING` 则标记处理中等补偿，仅确认 `NOT_FOUND/CLOSED/ABNORMAL` 才派生新尝试 `out_refund_no=returnNo+":R"+attemptSeq`、`idempotent_key=refund:{returnId}:ORIGINAL:{attemptSeq}` 并保留旧 `FAILED` 行审计；亦可通过后台 `POST /api/v1/admin/returns/{id}/retry-refund` 受控重试。
 - 售后完成 `COMPLETED` 时若整单主品全部退清且无其他在途退货，订单置 `REFUNDED`（`cancel_type='AFTER_SALE_REFUND'`）；否则保留原履约状态。
 
 ## 6. 赠品欠款处置

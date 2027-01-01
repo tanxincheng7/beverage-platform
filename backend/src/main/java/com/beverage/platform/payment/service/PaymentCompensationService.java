@@ -134,9 +134,11 @@ public class PaymentCompensationService implements PaymentCompensationFacade {
     }
 
     /**
-     * 兜底补偿：扫描 biz_type=ORDER、status=SUCCESS、线上渠道、不存在任何退款记录，且满足 SQL 严格限定三类安全异常
-     * 的支付单：(a) 订单 CANCELLED；(b) 同订单更早成功支付单的重复扣款；(c) REFUNDING + SELF_INSTANT_REFUND
-     * 超 2 分钟缓冲且仅一笔成功支付单（整单秒退漏建退款单）。幂等补建 PENDING 自动退款单并按 payment_id 核验上限。
+     * 兜底补偿：扫描 biz_type=ORDER/CREDIT_REPAY、status=SUCCESS、线上渠道、不存在任何有效退款（PENDING/PROCESSING/SUCCESS；
+     * FAILED 不屏蔽）且满足 SQL 严格限定安全异常的支付单：(a) 订单 CANCELLED；(b) 同订单更早有效成功支付单的重复扣款；
+     * (c) REFUNDING + SELF_INSTANT_REFUND 超 2 分钟缓冲且仅一笔成功支付单；(d) CREDIT_REPAY 同还款单更早有效成功支付单的重复扣款
+     * （且当前单不是实际核销绑定主支付）。幂等补建 PENDING 自动退款单；已存在 FAILED 旧尝试时复用 RefundService 受控重试
+     * （先查单确认旧尝试未成功 → 派生 :late:{seq} 新尝试，retry_count >= 5 停止并 ERROR ALERT）。
      * 另对“REFUNDING + SELF_INSTANT_REFUND 且 >=2 笔成功支付单且任一支付单缺少足额成功退款”的歧义单只打 ERROR 告警，绝不盲退。
      */
     @Override
@@ -146,14 +148,9 @@ public class PaymentCompensationService implements PaymentCompensationFacade {
         int handled = 0;
         for (PaymentRecord payment : candidates) {
             try {
-                RefundRecord refund = refundTxService.ensureLatePaymentRefund(payment);
-                if (refund == null) {
-                    continue;
+                if (refundService.triggerLatePaymentRefund(payment)) {
+                    handled++;
                 }
-                if (RefundStatus.PENDING.name().equals(refund.getStatus())) {
-                    latePaymentRefundTrigger.trigger(payment);
-                }
-                handled++;
             } catch (RuntimeException e) {
                 log.warn("compensate late paid payment failed paymentNo={} error={}",
                         payment.getPaymentNo(), RefundService.errorSummary(e));

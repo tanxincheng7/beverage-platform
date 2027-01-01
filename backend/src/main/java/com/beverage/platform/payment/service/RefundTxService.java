@@ -107,12 +107,29 @@ public class RefundTxService {
         if (payment == null || payment.getId() == null) {
             throw new BizException(PaymentErrorCode.RECORD_NOT_FOUND);
         }
-        String idempotentKey = "refund:late-pay:" + payment.getId();
+        return ensureLateRefundOutbox(payment, "refund:late-pay:" + payment.getId(),
+                payment.getPaymentNo() + ":late", 0);
+    }
+
+    /**
+     * 迟到/重复扣款自动退款受控重试：旧尝试确认未退成功后派生新尝试（旧 FAILED 行保留审计）。
+     * 幂等键 refund:late-pay:{paymentId}:{attemptSeq}、out_refund_no={paymentNo}:late:{attemptSeq}（attemptSeq 从 2 起）。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public RefundRecord ensureLatePaymentRetryAttempt(PaymentRecord payment, int attemptSeq, int retryCount) {
+        if (payment == null || payment.getId() == null || attemptSeq < 2) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "自动退款重试参数不合法");
+        }
+        return ensureLateRefundOutbox(payment, "refund:late-pay:" + payment.getId() + ":" + attemptSeq,
+                payment.getPaymentNo() + ":late:" + attemptSeq, Math.max(0, retryCount));
+    }
+
+    private RefundRecord ensureLateRefundOutbox(PaymentRecord payment, String idempotentKey, String outRefundNo,
+                                                int retryCount) {
         RefundRecord existing = refundRecordMapper.selectByIdempotentKey(idempotentKey);
         if (existing != null) {
             return existing;
         }
-        String outRefundNo = payment.getPaymentNo() + ":late";
         existing = refundRecordMapper.selectByOutRefundNo(outRefundNo);
         if (existing != null) {
             return existing;
@@ -155,7 +172,7 @@ public class RefundTxService {
         record.setOutRefundNo(outRefundNo);
         record.setReason("LATE_PAY_AUTO_REFUND");
         record.setIdempotentKey(idempotentKey);
-        record.setRetryCount(0);
+        record.setRetryCount(retryCount);
         try {
             refundRecordMapper.insert(record);
         } catch (DuplicateKeyException e) {
@@ -189,11 +206,24 @@ public class RefundTxService {
         refundRecordMapper.recordRetryError(refundId, truncate(errorMsg, 500));
     }
 
+    /** 自动退款重试耗尽 ERROR ALERT 去重：首次或超过 6 小时冷却返回 true */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public boolean claimFailedRefundAlert(long refundId) {
+        return refundRecordMapper.touchFailedRetryAlert(refundId) == 1;
+    }
+
     public java.util.List<RefundRecord> listByReturnId(Long returnId) {
         if (returnId == null) {
             return java.util.List.of();
         }
         return refundRecordMapper.selectByReturnId(returnId);
+    }
+
+    public java.util.List<RefundRecord> listByPaymentId(Long paymentId) {
+        if (paymentId == null) {
+            return java.util.List.of();
+        }
+        return refundRecordMapper.selectByPaymentId(paymentId);
     }
 
     private RefundRecord requireRefund(long refundId) {

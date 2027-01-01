@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
+import com.beverage.platform.testsupport.PaymentTestEnvironment;
+
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -446,5 +448,105 @@ class InvoiceIntegrationTest extends SfaInvoiceExportTestSupport {
             pool.shutdownNow();
         }
         assertTrue(!parse(get("/api/v1/store/invoice-requests", ownerAToken).body()).path("data").isEmpty());
+    }
+
+    @Test
+    void issuedInvoiceReturnStaysBlockedUntilFinanceRedFlushReleasesOrder() throws Exception {
+        seedCreditBase();
+        createAdminUser();
+        String ownerToken = loginAndGetToken("13900009681");
+        String financeToken = financeToken();
+        String adminToken = adminToken();
+        String warehouseToken = loginAndGetToken("13900009680");
+
+        HttpResponse<String> titleResp = createTitle(ownerToken, "PERSONAL", "红冲测试抬头", null, false, 1);
+        assertEquals(200, titleResp.statusCode(), titleResp.body());
+        long titleId = parse(titleResp.body()).path("data").path("id").asLong();
+
+        long orderId = createPaidOrderViaWechat(ownerToken, 2, "WECHAT_JSAPI");
+        assertEquals(200, postEmpty("/api/v1/admin/orders/" + orderId + "/start-picking", warehouseToken).statusCode());
+        assertEquals(200, postJson("/api/v1/admin/orders/" + orderId + "/ship", "{}", warehouseToken).statusCode());
+        long itemId = jdbcTemplate.queryForObject(
+                "SELECT id FROM biz_order_item WHERE order_id = ? AND item_type = 'NORMAL' LIMIT 1", Long.class, orderId);
+        String returnBody = "{\"orderId\":" + orderId + ",\"returnType\":\"RETURN_GOODS\",\"reason\":\"滞销\","
+                + "\"description\":\"整箱退货\",\"items\":[{\"orderItemId\":" + itemId + ",\"qty\":1}]}";
+
+        // 正常提交 → 财务受理 → 出票 ISSUED
+        HttpResponse<String> submitted = postJson("/api/v1/store/invoice-requests",
+                "{\"titleId\":" + titleId + ",\"orderIds\":[" + orderId + "],\"invoiceType\":\"NORMAL\"}", ownerToken);
+        assertEquals(200, submitted.statusCode(), submitted.body());
+        long requestId = parse(submitted.body()).path("data").path("id").asLong();
+        assertEquals(200, postJson("/api/v1/admin/invoice-requests/" + requestId + "/process", "{}", financeToken)
+                .statusCode());
+        HttpResponse<String> issued = postMultipart("/api/v1/admin/invoice-requests/" + requestId + "/issue",
+                financeToken, Map.of("invoiceNo", "FP-BLUE-R2-001"), "file", "invoice.pdf", "application/pdf",
+                "%PDF-1.4\n%%EOF\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(200, issued.statusCode(), issued.body());
+        assertEquals("ISSUED", parse(issued.body()).path("data").path("status").asText());
+
+        // 已开蓝票未红冲：退货被拦 409 RETURN_409_001，财务驳回同样被拒 409 INVOICE_409_001
+        HttpResponse<String> blocked = postJson("/api/v1/store/returns", returnBody, ownerToken);
+        assertEquals(409, blocked.statusCode(), blocked.body());
+        assertEquals("RETURN_409_001", parse(blocked.body()).path("code").asText());
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_return_order WHERE order_id = ?", orderId));
+        HttpResponse<String> rejectIssued = postJson("/api/v1/admin/invoice-requests/" + requestId + "/reject",
+                "{\"reason\":\"尝试驳回已开票申请\"}", financeToken);
+        assertEquals(409, rejectIssued.statusCode(), rejectIssued.body());
+        assertEquals("INVOICE_409_001", parse(rejectIssued.body()).path("code").asText());
+
+        // 非财务调用红冲 403；缺红字票号/原因 400
+        String redFlushUrl = "/api/v1/admin/invoices/" + requestId + "/red-flush";
+        HttpResponse<String> forbidden = postJson(redFlushUrl,
+                "{\"redInvoiceNo\":\"RED-R2-001\",\"reason\":\"客户退货红冲\"}", warehouseToken);
+        assertEquals(403, forbidden.statusCode(), forbidden.body());
+        assertEquals("AUTH_403_001", parse(forbidden.body()).path("code").asText());
+        assertEquals(400, postJson(redFlushUrl, "{\"reason\":\"缺少红字票号\"}", financeToken).statusCode());
+        assertEquals(400, postJson(redFlushUrl, "{\"redInvoiceNo\":\"RED-R2-001\"}", financeToken).statusCode());
+        assertEquals("ISSUED", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_invoice_request WHERE id = ?", String.class, requestId));
+
+        // 财务录入红字发票红冲成功：RED_FLUSHED、结构化审计、关联释放、幂等键释放
+        HttpResponse<String> flushed = postJson(redFlushUrl,
+                "{\"redInvoiceNo\":\"RED-R2-001\",\"reason\":\"客户退货红冲\"}", financeToken);
+        assertEquals(200, flushed.statusCode(), flushed.body());
+        JsonNode flushedData = parse(flushed.body()).path("data");
+        assertEquals("RED_FLUSHED", flushedData.path("status").asText());
+        assertEquals(FINANCE_USER, flushedData.path("handleBy").asLong());
+        assertTrue(flushedData.path("rejectReason").asText().contains("RED_FLUSH redInvoiceNo=RED-R2-001"));
+        assertEquals("RED_FLUSHED", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_invoice_request WHERE id = ?", String.class, requestId));
+        assertTrue(jdbcTemplate.queryForObject(
+                "SELECT idempotent_key FROM biz_invoice_request WHERE id = ?", String.class, requestId)
+                .endsWith(":RED" + requestId));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_invoice_request_order WHERE request_id = ?", requestId));
+
+        // 重复红冲 409
+        HttpResponse<String> replay = postJson(redFlushUrl,
+                "{\"redInvoiceNo\":\"RED-R2-002\",\"reason\":\"重复红冲\"}", financeToken);
+        assertEquals(409, replay.statusCode(), replay.body());
+        assertEquals("INVOICE_409_001", parse(replay.body()).path("code").asText());
+
+        // 订单占用释放后门店重新发起售后退货成功并走完（审核 → 仓库良品入库 → 线上退款完成）
+        HttpResponse<String> resubmitted = postJson("/api/v1/store/returns", returnBody, ownerToken);
+        assertEquals(200, resubmitted.statusCode(), resubmitted.body());
+        long returnId = parse(resubmitted.body()).path("data").path("id").asLong();
+        HttpResponse<String> approved = postJson("/api/v1/admin/returns/" + returnId + "/approve",
+                "{\"remark\":\"红冲后同意退货\"}", adminToken);
+        assertEquals(200, approved.statusCode(), approved.body());
+        assertEquals("APPROVED", parse(approved.body()).path("data").path("status").asText());
+        PaymentTestEnvironment.stubWechatPost("/v3/refund/domestic/refunds", 200,
+                "{\"refund_id\":\"RF-REDFLUSH-1\",\"status\":\"SUCCESS\","
+                        + "\"success_time\":\"2027-01-01T10:00:00+08:00\","
+                        + "\"amount\":{\"total\":2000,\"refund\":1000}}");
+        long returnItemId = jdbcTemplate.queryForObject(
+                "SELECT id FROM biz_return_item WHERE return_id = ? AND item_type = 'NORMAL' LIMIT 1",
+                Long.class, returnId);
+        HttpResponse<String> received = postJson("/api/v1/admin/returns/" + returnId + "/receive",
+                "{\"items\":[{\"returnItemId\":" + returnItemId + ",\"disposeType\":\"GOOD_STOCK\"}]}",
+                warehouseToken);
+        assertEquals(200, received.statusCode(), received.body());
+        assertEquals("COMPLETED", parse(received.body()).path("data").path("status").asText());
+        assertEquals("COMPLETED", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_return_order WHERE id = ?", String.class, returnId));
     }
 }

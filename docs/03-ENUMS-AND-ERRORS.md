@@ -147,7 +147,7 @@
 **VisitStatus**（`biz_visit_log.status`）：`NORMAL`（正常打卡在范围内）、`PENDING_REVIEW`（超距/降级待审）、`APPROVED`、`REJECTED`
 **CoordinateSource**：`GPS`（原生定位 gcj02）、`MANUAL`（小程序 `chooseLocation` 手动选点降级）
 **InvoiceTitleType**（`biz_invoice_title.title_type`）：`ENTERPRISE`（企业）、`PERSONAL`（个人）
-**InvoiceRequestStatus**（`biz_invoice_request.status`）：`SUBMITTED`（已提交）、`PROCESSING`（财务处理中）、`ISSUED`（已开票）、`REJECTED`（驳回）
+**InvoiceRequestStatus**（`biz_invoice_request.status`）：`SUBMITTED`（已提交）、`PROCESSING`（财务处理中）、`ISSUED`（已开票）、`REJECTED`（驳回）、`RED_FLUSHED`（已录入红字发票红冲，终态并释放订单占用）
 **InvoiceType**：`NORMAL`（电子普通发票）、`SPECIAL`（增值税专用发票）
 > **V9 增量（Sprint 2 Task 2.4，纯追加，不改 V1~V8）**：新增 `biz_store_coordinate_submit`（门店首次坐标提报审核，状态 `PENDING`/`APPROVED`/`REJECTED`）、`biz_invoice_request_order`（开票申请-订单关联，`order_id` 唯一防重复开票，`invoiced_amount DECIMAL(12,2)`）、`biz_invoice_request.reject_reason VARCHAR(255)`；`biz_visit_log` 复用 V1 既有列不新增列。详见 `docs/api/sfa.md §0` 与 `docs/api/invoice-and-export.md §0`。
 > **V10 增量（Sprint 2 红队修复，纯追加，不改 V1~V9）**：`biz_dist_relation.ancestor_path` 由 `VARCHAR(512)` 扩为 `VARCHAR(2048) NOT NULL`（不限深度组织树防路径溢出；应用层 `createNode`/`reparent` 前置校验超长抛 `422 DIST_422_003`）。`ancestor_path` 由应用层创建/迁移时显式赋值，不依赖 DDL `DEFAULT`。
@@ -362,7 +362,7 @@
 | `biz_payment_record`（支付单） | `pay:{orderNo}:{channel}:{attemptNo}` | 发起支付（同一订单同渠道同次尝试唯一） |
 | `biz_payment_record` 回调处理 | `pay:notify:{channel}:{transactionId}` | 渠道回调/主动查单补偿幂等（`biz_notify_log.idempotent_key` 同格式；`channel` 为 `PaymentChannel` 枚举名） |
 | 退款回调处理（Task 1.5） | `pay:notify:{channel}:refund:{outRefundNo}` | 微信退款回调幂等（`biz_notify_log.idempotent_key`；同一商户退款单号仅入账一次） |
-| 迟到支付自动退款（Task 1.5） | `refund:late-pay:{paymentId}` | 订单已离开 `WAIT_PAY`（已取消/已由其他支付单成功支付）后线上扣款成功自动原路退款（`biz_refund_record.idempotent_key`；`out_refund_no={paymentNo}:late`；按 `payment_id` 核验上限，一支付单一次） |
+| 迟到支付自动退款（Task 1.5） | `refund:late-pay:{paymentId}` | 订单已离开 `WAIT_PAY`（已取消/已由其他支付单成功支付/重复还款已结清）后线上扣款成功自动原路退款（`biz_refund_record.idempotent_key`；`out_refund_no={paymentNo}:late`；按 `payment_id` 核验上限，一支付单一次；旧 `FAILED` 尝试先查单确认未退成功后再派生新尝试 `refund:late-pay:{paymentId}:{seq}`、`out_refund_no={paymentNo}:late:{seq}`，`seq` 从 2 起，旧行保留审计，`retry_count >= 5` 停止并 ALERT） |
 | `biz_refund_record`（退款单） | `refund:{returnId}:{refundType}` 或 `refund:{returnId}:freight`（FAILED 受控重试派生 `refund:{returnId}:ORIGINAL:{attemptSeq}`，attemptSeq 从 2 起，`out_refund_no=returnNo+":R"+attemptSeq`，旧 FAILED 行保留审计） | 退货退款 / 运费退款（一退货单同类型仅一次，重试新尝试独立幂等键） |
 | 自助秒退 | `order:instant-refund:{orderId}` | 订单级幂等（订单状态流转为 CAS，二次防线） |
 | 赠品扣减累计 | 表内 `UNIQUE(order_id, gift_line_id)` | 替代 idempotent_key，按行累计更新 |
@@ -375,7 +375,7 @@
 | 赊销逾期锁定通知（Sprint 2 Task 2.1） | `credit:overdue:{accountId}:{YYYY-MM-DD}`（业务员追加 `:SALESMAN`） | `biz_notify_log.idempotent_key` |
 | 提现申请 | `withdraw:{userId}:{requestNo}` | 提现防重复提交 |
 | 门店首次坐标提报（V9） | `store-coord:{storeId}:{salesmanId}:{lng}:{lat}` | 门店坐标首次提报幂等 |
-| 开票申请 | `invoice:{orderIdsHash}`（V9 起与 `biz_invoice_request_order(order_id UNIQUE)` 配合；驳回时 key 追加 `:R{requestId}` 释放） | 订单集合幂等/防重复开票 |
+| 开票申请 | `invoice:{orderIdsHash}`（V9 起与 `biz_invoice_request_order(order_id UNIQUE)` 配合；驳回时 key 追加 `:R{requestId}`、红冲时追加 `:RED{requestId}` 释放） | 订单集合幂等/防重复开票 |
 | 定时任务锁 | `job:{jobName}:{bizDate}` | 定时任务当天幂等（如自动收货、逾期锁定） |
 | 拜访打卡 | `visit:{salesmanId}:{storeId}:{punchDate}`（同日同店一次，可配当天多次则加 `:{seq}`） | 打卡防重复 |
 | `biz_stock_log` 库存流水 | `stock:{logType}:{bizNo}:{warehouseId}:{skuId}`；改派换仓专用 `stock:REASSIGN_RELEASE:{bizNo}:{fromWh}:{toWh}:{skuId}` / `stock:REASSIGN_LOCK:{bizNo}:{fromWh}:{toWh}:{skuId}` | 锁库/释放/出库/入库/报损隔离/调拨/盘点调整/改派；**logType 段为大写枚举名（如 `ORDER_LOCK`）**，`bizNo` 在改派场景须为单次改派动作唯一单号（如 `orderNo:reassignSeq`） |
