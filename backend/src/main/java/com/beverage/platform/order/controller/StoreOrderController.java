@@ -13,9 +13,12 @@ import org.springframework.web.bind.annotation.RestController;
 import com.beverage.platform.common.annotation.RequireStoreMember;
 import com.beverage.platform.common.annotation.RequireStoreOwner;
 import com.beverage.platform.common.api.ApiResult;
+import com.beverage.platform.common.api.PageResultVo;
 import com.beverage.platform.common.context.StoreContext;
 import com.beverage.platform.common.spi.StoreContextProvider;
 import com.beverage.platform.order.dto.ConfirmCreditRequest;
+import com.beverage.platform.order.dto.FreightPreviewRequest;
+import com.beverage.platform.order.dto.FreightPreviewVo;
 import com.beverage.platform.order.dto.OrderCreateRequest;
 import com.beverage.platform.order.dto.OrderDetailVo;
 import com.beverage.platform.order.dto.OrderSummaryVo;
@@ -58,10 +61,26 @@ public class StoreOrderController {
         this.storeContextProvider = storeContextProvider;
     }
 
-    @Operation(summary = "自助下单（现结；后端重算价格/赠品/运费并原子锁库）")
+    @Operation(summary = "自助下单（现结；后端重算价格/赠品/运费并原子锁库；结算方式 CREDIT 仅门店 OWNER 可用）")
     @PostMapping
-    public ApiResult<OrderDetailVo> createOrder(@Valid @RequestBody OrderCreateRequest request) {
-        return ApiResult.ok(orderCreateService.createSelfOrder(request));
+    public ApiResult<OrderDetailVo> createOrder(@Valid @RequestBody OrderCreateRequest request,
+                                                HttpServletRequest httpRequest) {
+        return ApiResult.ok(orderCreateService.createSelfOrder(request, clientIp(httpRequest)));
+    }
+
+    @Operation(summary = "运费试算预览（后端重算商品金额 + FreightFacade 按门店地址计算，STORE_PICKUP 固定 0.00）")
+    @PostMapping("/preview-freight")
+    public ApiResult<FreightPreviewVo> previewFreight(@Valid @RequestBody FreightPreviewRequest request) {
+        return ApiResult.ok(orderCreateService.previewFreight(request));
+    }
+
+    @Operation(summary = "当前门店订单分页列表（严格按 currentStoreId 隔离防 IDOR）")
+    @GetMapping("/page")
+    public ApiResult<PageResultVo<OrderSummaryVo>> pageOrders(@RequestParam(required = false) String status,
+                                                              @RequestParam(required = false) Integer page,
+                                                              @RequestParam(required = false) Integer size) {
+        StoreContext ctx = storeContextProvider.currentStoreContext();
+        return ApiResult.ok(orderQueryService.pageStoreOrders(ctx.currentStoreId(), status, page, size));
     }
 
     @Operation(summary = "当前门店订单列表")

@@ -74,6 +74,9 @@ pay:
     enabled: ${PAY_MOCK_ENABLED:true}
 
 wechat:
+  auth:
+    # 微信一键登录占位开关：默认 false（fail-closed，返回 COMMON_400_003）；接入企业 AppID/Secret 后再切 true
+    enabled: ${WECHAT_AUTH_ENABLED:false}
   pay:
     # MOCK：base-url 指向本地仿真（WireMock）；REAL：官方 https://api.mch.weixin.qq.com
     mode: ${WECHAT_PAY_MODE:MOCK}

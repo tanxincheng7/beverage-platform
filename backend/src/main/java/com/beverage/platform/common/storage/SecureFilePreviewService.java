@@ -1,5 +1,6 @@
 package com.beverage.platform.common.storage;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -8,6 +9,7 @@ import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
+import com.beverage.platform.common.enums.RoleCode;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.common.spi.ObjectStorageSpi;
@@ -22,13 +24,21 @@ public class SecureFilePreviewService {
 
     private static final int MAX_KEY_LENGTH = 255;
 
-    private static final List<String> ALLOWED_PREFIXES = List.of(
-            "sfa/visits/",
-            "invoice/",
-            "store/",
-            "payment/",
-            "return/",
-            "delivery/");
+    /** 前缀 → 允许读取该前缀对象的角色矩阵（最小权限，按业务域收窄） */
+    private static final Map<String, Set<RoleCode>> PREFIX_ROLES = buildPrefixRoles();
+
+    private static Map<String, Set<RoleCode>> buildPrefixRoles() {
+        Map<String, Set<RoleCode>> map = new LinkedHashMap<>();
+        map.put("sfa/visits/", Set.of(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.SALES_MANAGER));
+        map.put("invoice/", Set.of(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.FINANCE));
+        map.put("payment/", Set.of(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.FINANCE));
+        map.put("store/", Set.of(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.SALES_MANAGER, RoleCode.FINANCE));
+        map.put("return/", Set.of(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.WAREHOUSE, RoleCode.FINANCE));
+        map.put("delivery/", Set.of(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.WAREHOUSE, RoleCode.FINANCE));
+        return Map.copyOf(map);
+    }
+
+    private static final List<String> ALLOWED_PREFIXES = List.copyOf(PREFIX_ROLES.keySet());
 
     private static final Map<String, String> EXTENSION_CONTENT_TYPES = Map.of(
             ".jpg", "image/jpeg",
@@ -50,11 +60,30 @@ public class SecureFilePreviewService {
     }
 
     public PreviewFile load(String rawKey) {
-        String key = validateKey(rawKey);
-        String filename = key.substring(key.lastIndexOf('/') + 1);
+        return loadByValidatedKey(validateKey(rawKey));
+    }
+
+    /** 校验并返回规范化 key（供 Controller 先做前缀角色鉴权） */
+    public String validateKeyForPreview(String rawKey) {
+        return validateKey(rawKey);
+    }
+
+    /** 按对象 key 前缀返回允许读取的角色集合（最小权限矩阵） */
+    public Set<RoleCode> requiredRolesForKey(String validatedKey) {
+        for (Map.Entry<String, Set<RoleCode>> entry : PREFIX_ROLES.entrySet()) {
+            if (validatedKey.startsWith(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        throw new BizException(CommonErrorCode.BAD_REQUEST, "不支持的对象路径");
+    }
+
+    /** 读取已通过 {@link #validateKeyForPreview(String)} 校验的 key */
+    public PreviewFile loadByValidatedKey(String validatedKey) {
+        String filename = validatedKey.substring(validatedKey.lastIndexOf('/') + 1);
         String extension = extensionOf(filename);
         boolean inline = INLINE_EXTENSIONS.contains(extension);
-        byte[] content = objectStorage.getObject(key);
+        byte[] content = objectStorage.getObject(validatedKey);
         return new PreviewFile(content, EXTENSION_CONTENT_TYPES.get(extension), filename, inline);
     }
 
