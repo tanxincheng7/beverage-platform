@@ -5,6 +5,7 @@
 *.env.*
 # 允许提交脱敏后的环境变量模板（不得包含真实口令）
 !.env.example
+!deploy/.env.prod.example
 *.pem
 *.key
 *.p12

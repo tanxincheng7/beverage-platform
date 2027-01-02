@@ -99,6 +99,11 @@ alipay:
   merchant-private-key: ${ALIPAY_MERCHANT_PRIVATE_KEY:}
   alipay-public-key: ${ALIPAY_PUBLIC_KEY:}
 
+ops:
+  alert:
+    # 巡检异常告警 Webhook（钉钉/企微机器人通用 text 消息）；默认空 = 仅打印 ERROR ALERT 日志，严禁写死真实地址
+    webhook-url: ${OPS_ALERT_WEBHOOK_URL:}
+
 management:
   endpoints:
     web:

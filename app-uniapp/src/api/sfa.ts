@@ -1,14 +1,52 @@
 import { get, post } from '@/utils/request'
 import { toPayloadId } from '@/types/api'
-import type { Id } from '@/types/api'
+import type { Id, PageResultVo } from '@/types/api'
+import type { QuoteRequest, QuoteResultVo, StoreSkuVo } from '@/types/product'
 import type {
   AssistedOrderCreateRequest,
   AssistedOrderVo,
   CoordinateSubmitVo,
+  SfaStoreVo,
   VisitDashboardVo,
   VisitVo
 } from '@/types/sfa'
 import { uploadMultipart } from '@/utils/upload'
+
+export function listSfaStores(
+  params: { keyword?: string; page?: number; size?: number } = {}
+): Promise<PageResultVo<SfaStoreVo>> {
+  return get<PageResultVo<SfaStoreVo>>('/api/v1/sfa/stores', { ...params })
+}
+
+export function listSfaStoreProducts(
+  storeId: Id,
+  params: { categoryId?: Id; keyword?: string } = {}
+): Promise<StoreSkuVo[]> {
+  const query: Record<string, unknown> = {}
+  if (params.categoryId !== undefined && params.categoryId !== '') {
+    query.categoryId = toPayloadId(params.categoryId)
+  }
+  if (params.keyword && params.keyword.trim()) {
+    query.keyword = params.keyword.trim()
+  }
+  return get<StoreSkuVo[]>(
+    `/api/v1/sfa/stores/${encodeURIComponent(String(storeId))}/products`,
+    query
+  )
+}
+
+export function quoteSfaStoreProducts(
+  storeId: Id,
+  payload: QuoteRequest,
+  silent = false
+): Promise<QuoteResultVo> {
+  const items = payload.items.map((item) => ({ skuId: toPayloadId(item.skuId), qty: item.qty }))
+  return post<QuoteResultVo>(
+    `/api/v1/sfa/stores/${encodeURIComponent(String(storeId))}/quote`,
+    { items },
+    silent
+  )
+}
 
 export function submitStoreCoordinate(storeId: Id, lng: string, lat: string): Promise<CoordinateSubmitVo> {
   return post<CoordinateSubmitVo>(`/api/v1/sfa/stores/${encodeURIComponent(String(storeId))}/coordinate-submit`, {

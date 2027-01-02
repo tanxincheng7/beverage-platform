@@ -103,7 +103,18 @@ public class StoreProductService {
         StoreContext ctx = storeContextProvider.currentStoreContext();
         StoreProfileInfo profile = requireProfile(ctx.currentStoreId());
         boolean priceVisible = WholesalePricePolicy.canViewWholesalePrice(ctx.storeAuthStatus());
+        return listProductsInternal(profile, priceVisible, categoryId, keyword);
+    }
 
+    /** 业务员代下单选品：显式按归属门店重算区域限售与防扒价（调用方须先校验门店归属业务员） */
+    public List<StoreSkuVo> listStoreProductsForStore(Long storeId, Long categoryId, String keyword) {
+        StoreProfileInfo profile = requireProfile(storeId);
+        boolean priceVisible = WholesalePricePolicy.canViewWholesalePrice(profile.authStatus());
+        return listProductsInternal(profile, priceVisible, categoryId, keyword);
+    }
+
+    private List<StoreSkuVo> listProductsInternal(StoreProfileInfo profile, boolean priceVisible,
+                                                  Long categoryId, String keyword) {
         LambdaQueryWrapper<ProductSpu> spuWrapper = new LambdaQueryWrapper<ProductSpu>()
                 .eq(ProductSpu::getStatus, ProductStatus.ON_SHELF.name());
         if (categoryId != null) {
@@ -217,16 +228,29 @@ public class StoreProductService {
         if (!WholesalePricePolicy.canViewWholesalePrice(ctx.storeAuthStatus())) {
             throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
         }
-        if (request == null || request.items() == null || request.items().isEmpty()) {
+        return quoteInternal(ctx.currentStoreId(), request == null ? null : request.items());
+    }
+
+    /** 业务员代下单报价：按归属门店认证状态防扒价，复用价格/区域/MOQ/买赠同一套重算逻辑 */
+    public QuoteResultVo quoteForStore(Long storeId, List<PurchaseItem> items) {
+        StoreProfileInfo profile = requireProfile(storeId);
+        if (!WholesalePricePolicy.canViewWholesalePrice(profile.authStatus())) {
+            throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
+        }
+        return quoteInternal(storeId, items);
+    }
+
+    private QuoteResultVo quoteInternal(Long storeId, List<PurchaseItem> items) {
+        if (items == null || items.isEmpty()) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "items 不能为空");
         }
-        List<PurchaseItem> merged = mergeItems(request.items());
-        pricingFacade.validatePurchaseRules(ctx.currentStoreId(), merged);
-        List<PriceQuoteSnapshot> priced = pricingFacade.calculatePrices(ctx.currentStoreId(), merged);
+        List<PurchaseItem> merged = mergeItems(items);
+        pricingFacade.validatePurchaseRules(storeId, merged);
+        List<PriceQuoteSnapshot> priced = pricingFacade.calculatePrices(storeId, merged);
         List<PromoItem> promoItems = priced.stream()
                 .map(p -> new PromoItem(p.skuId(), p.skuName(), p.qty(), p.lineAmount()))
                 .toList();
-        List<GiftSnapshot> gifts = promoGiftFacade.calculateGifts(ctx.currentStoreId(), promoItems);
+        List<GiftSnapshot> gifts = promoGiftFacade.calculateGifts(storeId, promoItems);
         BigDecimal goodsAmount = priced.stream()
                 .map(PriceQuoteSnapshot::lineAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)

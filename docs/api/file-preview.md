@@ -49,3 +49,17 @@
 
 - `admin-web`：`src/utils/secureFile.ts` 提供 `isDirectImageUrl(value)`、`isPreviewableObjectKey(value)`、`fetchSecureBlob(key)`（axios `responseType: 'blob'` 自动携带 `satoken` 请求头）、`openSecurePreview(key, options)`（弹窗内创建 `URL.createObjectURL(blob)`，关闭时 `revokeObjectURL` 释放）。
 - 严禁使用不带 Token 的 `<img src="/api/v1/admin/files/preview?key=...">` / `<a href>` 直连（Sa-Token 从请求头 `satoken` 读取令牌，裸标签不会携带）。
+
+
+## 4. `GET /api/v1/files/preview?key={objectKey}`（门店/业务员端受控预览，Sprint 3 Task 3.3）
+
+- 鉴权：登录即可（未登录 `401 AUTH_401_001`），但必须通过**数据库记录归属校验**，严禁“登录即可查看任意 key”。
+- key 白名单/扩展名/路径穿越校验完全复用 `SecureFilePreviewService`：非法 key 一律 `400 COMMON_400_001`；对象不存在或未命中归属返回 `403 AUTH_403_001`（统一 403 防枚举并记录安全告警日志，仅记录 userId 与前缀，不记录完整 key）。
+- 归属矩阵：
+  - `store/`：`biz_store.storefront_url / license_url` 所属门店的启用成员（`biz_store_member.status='ENABLED'`）；
+  - `payment/`：`biz_payment_record.receipt_urls` 或 `biz_credit_repayment.receipt_urls`（JSON 数组精确匹配）所属门店的启用成员；
+  - `return/`：`biz_return_order.evidence_images` 或 `biz_return_item.image_urls` 所属退货单门店的启用成员；
+  - `invoice/`：`biz_invoice_request.invoice_pdf_url` 所属开票申请门店的启用成员；
+  - `sfa/visits/`：`biz_visit_log.photo_url / original_photo_url` 且 `salesman_id == 当前用户`；
+  - `delivery/` 与其余未命中归属一律 `403 AUTH_403_001`。
+- 响应头与后台预览一致：按扩展名白名单设置 `Content-Type`、`X-Content-Type-Options: nosniff`、`Cache-Control: no-store`；图片 `inline`、PDF `attachment`。

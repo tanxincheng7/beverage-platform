@@ -1,5 +1,22 @@
 import type { Id } from './api'
 
+
+export interface SfaStoreVo {
+  id: Id
+  storeNo: string
+  storeName: string
+  provinceCode: string | null
+  provinceName: string | null
+  cityCode: string | null
+  cityName: string | null
+  address: string | null
+  authStatus: string
+  salesmanId: Id | null
+  hasCoords: boolean
+  lng: string | number | null
+  lat: string | number | null
+}
+
 export interface CoordinateSubmitVo {
   id: Id
   storeId: Id

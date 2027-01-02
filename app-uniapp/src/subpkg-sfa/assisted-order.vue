@@ -1,16 +1,23 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { onShareAppMessage } from '@dcloudio/uni-app'
-import { getStoreDetail } from '@/api/customer'
-import { createAssistedOrder } from '@/api/sfa'
-import type { StoreDetailVo } from '@/types/auth'
-import type { AssistedOrderVo } from '@/types/sfa'
+import { onShareAppMessage, onShow } from '@dcloudio/uni-app'
+import {
+  createAssistedOrder,
+  listSfaStoreProducts,
+  listSfaStores,
+  quoteSfaStoreProducts
+} from '@/api/sfa'
+import type { AssistedOrderVo, SfaStoreVo } from '@/types/sfa'
+import type { QuoteResultVo, StoreSkuVo } from '@/types/product'
 import type { DeliveryType, PayChannel } from '@/types/order'
 import { useAuthStore } from '@/stores/auth'
-import { DELIVERY_TYPE, ERROR_CODE, ROLE_CODE, SETTLEMENT_TYPE } from '@/constants/enums'
+import { DELIVERY_TYPE, ERROR_CODE, ROLE_CODE, SETTLEMENT_TYPE, STORE_AUTH_STATUS } from '@/constants/enums'
 import { availablePayChannels, defaultPayChannel } from '@/utils/platform'
 import { statusLabel } from '@/utils/labels'
 import { ApiError } from '@/utils/request'
+import PriceDisplay from '@/components/PriceDisplay.vue'
+import Stepper from '@/components/Stepper.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
 import PrivacyGate from '@/components/PrivacyGate.vue'
 
 const auth = useAuthStore()
@@ -18,18 +25,27 @@ const isMpWeixinTip =
   '微信小程序内可点击右上角“…”转发分享卡片给门店店主；其他端请复制分享信息发送给门店主账号。'
 const isSalesman = computed(() => auth.roles.includes(ROLE_CODE.SALESMAN))
 
-const storeIdInput = ref('')
-const storeLookupLoading = ref(false)
-const storeLookupError = ref('')
-const store = ref<StoreDetailVo | null>(null)
+// 名下门店列表
+const storeKeyword = ref('')
+const storeList = ref<SfaStoreVo[]>([])
+const storeTotal = ref(0)
+const storePage = ref(1)
+const STORE_PAGE_SIZE = 20
+const storesLoading = ref(false)
+const storesLoadingMore = ref(false)
+const storesError = ref('')
+const store = ref<SfaStoreVo | null>(null)
 
-interface SkuRow {
-  key: number
-  skuId: string
-  qty: string
-}
-let rowSeed = 1
-const rows = ref<SkuRow[]>([{ key: rowSeed, skuId: '', qty: '1' }])
+// 商品与报价
+const productKeyword = ref('')
+const products = ref<StoreSkuVo[]>([])
+const productsLoading = ref(false)
+const productsError = ref('')
+const qtyMap = reactive<Record<string, number>>({})
+const quote = ref<QuoteResultVo | null>(null)
+const quoteLoading = ref(false)
+const quoteError = ref('')
+let quoteSeq = 0
 
 const DELIVERY_OPTIONS: Array<{ value: DeliveryType; label: string }> = [
   { value: DELIVERY_TYPE.OWN_DELIVERY, label: '自有货车配送' },
@@ -52,83 +68,180 @@ const submitting = ref(false)
 const submitError = ref('')
 const result = ref<AssistedOrderVo | null>(null)
 
-function addRow(): void {
-  if (rows.value.length >= 20) {
-    uni.showToast({ title: '最多添加 20 行商品', icon: 'none' })
-    return
-  }
-  rowSeed += 1
-  rows.value.push({ key: rowSeed, skuId: '', qty: '1' })
+const selectedItems = computed(() =>
+  Object.entries(qtyMap)
+    .filter(([, qty]) => qty > 0)
+    .map(([skuId, qty]) => ({ skuId, qty }))
+)
+
+const selectedCount = computed(() => selectedItems.value.reduce((sum, item) => sum + item.qty, 0))
+
+const submitDisabled = computed(
+  () =>
+    submitting.value ||
+    !store.value ||
+    selectedItems.value.length === 0 ||
+    quoteLoading.value ||
+    Boolean(quoteError.value) ||
+    !quote.value
+)
+
+function isImageUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value) || /^data:image\//i.test(value)
 }
 
-function removeRow(index: number): void {
-  if (rows.value.length <= 1) {
-    rows.value[0].skuId = ''
-    rows.value[0].qty = '1'
-    return
-  }
-  rows.value.splice(index, 1)
+function productSpec(sku: StoreSkuVo): string {
+  const parts: string[] = []
+  if (sku.spec) parts.push(sku.spec)
+  if (sku.boxQty) parts.push(`${sku.boxQty} 瓶/箱`)
+  if (sku.moq && sku.moq > 1) parts.push(`${sku.moq} 箱起订`)
+  return parts.length > 0 ? parts.join(' · ') : '整箱装'
 }
 
-async function lookupStore(): Promise<void> {
-  if (storeLookupLoading.value) return
-  const raw = storeIdInput.value.trim()
-  if (!/^\d+$/.test(raw)) {
-    storeLookupError.value = '请输入数字门店 ID'
-    store.value = null
-    return
-  }
-  storeLookupLoading.value = true
-  storeLookupError.value = ''
+function qtyOf(skuId: StoreSkuVo['skuId']): number {
+  return qtyMap[String(skuId)] ?? 0
+}
+
+async function ensureLogin(): Promise<void> {
   try {
     await auth.ensureReady()
     if (!auth.bootstrapped) {
       await auth.bootstrap().catch(() => undefined)
     }
-    if (!isSalesman.value) {
-      storeLookupError.value = '仅业务员（SALESMAN）可使用代下单功能'
-      store.value = null
-      return
+  } catch {
+    // 请求层已处理登录失效
+  }
+}
+
+async function loadStores(reset = true): Promise<void> {
+  if (!isSalesman.value) return
+  if (reset) {
+    if (storesLoading.value) return
+    storesLoading.value = true
+    storesError.value = ''
+  } else {
+    if (storesLoadingMore.value || storeList.value.length >= storeTotal.value) return
+    storesLoadingMore.value = true
+  }
+  try {
+    const targetPage = reset ? 1 : storePage.value + 1
+    const resp = await listSfaStores({
+      keyword: storeKeyword.value.trim() || undefined,
+      page: targetPage,
+      size: STORE_PAGE_SIZE
+    })
+    if (reset) {
+      storeList.value = resp.records
+      storePage.value = 1
+    } else {
+      storeList.value = [...storeList.value, ...resp.records]
+      storePage.value = targetPage
     }
-    store.value = await getStoreDetail(raw, true)
+    storeTotal.value = resp.total
   } catch (err) {
     const apiErr = err as ApiError
-    store.value = null
-    storeLookupError.value =
-      apiErr?.status === 403 || apiErr?.code === ERROR_CODE.AUTH_NO_PERMISSION
-        ? '未查询到名下归属门店（仅可为本人的归属门店代下单）'
-        : apiErr?.message || '查询门店失败'
+    if (reset) {
+      storesError.value = apiErr?.message || '加载名下门店失败'
+      storeList.value = []
+      storeTotal.value = 0
+    } else {
+      uni.showToast({ title: apiErr?.message || '加载更多门店失败', icon: 'none' })
+    }
   } finally {
-    storeLookupLoading.value = false
+    storesLoading.value = false
+    storesLoadingMore.value = false
   }
+}
+
+async function loadProducts(): Promise<void> {
+  if (!store.value) return
+  productsLoading.value = true
+  productsError.value = ''
+  try {
+    products.value = await listSfaStoreProducts(store.value.id, {
+      keyword: productKeyword.value.trim() || undefined
+    })
+  } catch (err) {
+    const apiErr = err as ApiError
+    productsError.value = apiErr?.message || '加载商品失败'
+    products.value = []
+  } finally {
+    productsLoading.value = false
+  }
+}
+
+async function selectStore(item: SfaStoreVo): Promise<void> {
+  store.value = item
+  productKeyword.value = ''
+  products.value = []
+  productsError.value = ''
+  quote.value = null
+  quoteError.value = ''
+  Object.keys(qtyMap).forEach((key) => {
+    delete qtyMap[key]
+  })
+  await loadProducts()
+}
+
+async function refreshQuote(): Promise<void> {
+  if (!store.value || selectedItems.value.length === 0) {
+    quoteSeq += 1
+    quote.value = null
+    quoteError.value = ''
+    quoteLoading.value = false
+    return
+  }
+  const seq = quoteSeq + 1
+  quoteSeq = seq
+  quoteLoading.value = true
+  quoteError.value = ''
+  try {
+    const resp = await quoteSfaStoreProducts(
+      store.value.id,
+      { items: selectedItems.value },
+      true
+    )
+    if (seq === quoteSeq) {
+      quote.value = resp
+    }
+  } catch (err) {
+    if (seq === quoteSeq) {
+      quote.value = null
+      quoteError.value = err instanceof Error ? err.message : '报价试算失败'
+    }
+  } finally {
+    if (seq === quoteSeq) {
+      quoteLoading.value = false
+    }
+  }
+}
+
+function setQty(sku: StoreSkuVo, next: number): void {
+  if (next <= 0) {
+    delete qtyMap[String(sku.skuId)]
+  } else {
+    qtyMap[String(sku.skuId)] = next
+  }
+  void refreshQuote()
 }
 
 function selectPayChannel(channel: PayChannel): void {
   payChannel.value = channel
 }
 
-function validateItems(): Array<{ skuId: string; qty: number }> | null {
-  const items: Array<{ skuId: string; qty: number }> = []
-  for (let i = 0; i < rows.value.length; i += 1) {
-    const row = rows.value[i]
-    const skuId = row.skuId.trim()
-    if (!skuId) continue
-    if (!/^\d+$/.test(skuId)) {
-      uni.showToast({ title: `第 ${i + 1} 行 SKU ID 需为数字`, icon: 'none' })
-      return null
-    }
-    const qtyNum = Number(row.qty)
-    if (!Number.isInteger(qtyNum) || qtyNum < 1) {
-      uni.showToast({ title: `第 ${i + 1} 行箱数需为大于 0 的整数`, icon: 'none' })
-      return null
-    }
-    items.push({ skuId, qty: qtyNum })
+async function initPage(): Promise<void> {
+  await ensureLogin()
+  if (isSalesman.value) {
+    await loadStores(true)
   }
-  if (items.length === 0) {
-    uni.showToast({ title: '请至少填写一行 SKU ID 与箱数', icon: 'none' })
-    return null
-  }
-  return items
+}
+
+onShow(() => {
+  void initPage()
+})
+
+function handlePrivacyAccepted(): void {
+  void initPage()
 }
 
 async function handleSubmit(): Promise<void> {
@@ -139,11 +252,25 @@ async function handleSubmit(): Promise<void> {
     return
   }
   if (!store.value) {
-    uni.showToast({ title: '请先查询并确认归属门店', icon: 'none' })
+    uni.showToast({ title: '请先选择归属门店', icon: 'none' })
     return
   }
-  const items = validateItems()
-  if (!items) return
+  if (selectedItems.value.length === 0) {
+    uni.showToast({ title: '请至少选择一件商品并设置箱数', icon: 'none' })
+    return
+  }
+  if (quoteLoading.value) {
+    uni.showToast({ title: '报价试算中，请稍候', icon: 'none' })
+    return
+  }
+  if (!quote.value || quoteError.value) {
+    uni.showToast({ title: quoteError.value || '请先完成后端报价校验', icon: 'none' })
+    return
+  }
+  if (store.value.authStatus !== STORE_AUTH_STATUS.APPROVED) {
+    uni.showToast({ title: '门店未认证，暂不可代下单', icon: 'none' })
+    return
+  }
   if (settlementType.value === SETTLEMENT_TYPE.CASH) {
     if (!payChannelOptions.value.some((option) => option.value === payChannel.value)) {
       uni.showToast({ title: '当前端不支持所选支付渠道，请重新选择', icon: 'none' })
@@ -155,7 +282,7 @@ async function handleSubmit(): Promise<void> {
     const vo = await createAssistedOrder(
       {
         storeId: store.value.id,
-        items,
+        items: selectedItems.value,
         deliveryType: deliveryType.value,
         settlementType: settlementType.value,
         payChannel: settlementType.value === SETTLEMENT_TYPE.CASH ? payChannel.value : undefined,
@@ -171,6 +298,9 @@ async function handleSubmit(): Promise<void> {
   } catch (err) {
     const apiErr = err as ApiError
     submitError.value = apiErr?.message || '代下单失败'
+    if (apiErr?.code === ERROR_CODE.AUTH_NO_PERMISSION) {
+      submitError.value = '当前账号无权执行该门店代下单'
+    }
     uni.showToast({ title: submitError.value, icon: 'none', duration: 3000 })
   } finally {
     submitting.value = false
@@ -220,7 +350,11 @@ function copySharePath(): void {
 function resetForNext(): void {
   result.value = null
   submitError.value = ''
-  rows.value = [{ key: ++rowSeed, skuId: '', qty: '1' }]
+  quote.value = null
+  quoteError.value = ''
+  Object.keys(qtyMap).forEach((key) => {
+    delete qtyMap[key]
+  })
 }
 
 onShareAppMessage(() => {
@@ -245,7 +379,7 @@ onShareAppMessage(() => {
       <view class="card gap-note">
         <view class="strong">模式 A 代下单说明</view>
         <view class="muted gap-note__text">
-          当前后端未提供业务员名下门店列表与跨店 SKU 选品/报价查询接口，本页采用“手工输入归属门店 ID 查询 + 手工填写 SKU ID 与箱数”方式；价格、赠品、运费与应付金额全部由后端在提交时重算，最终以后端返回金额为准。
+          从名下归属门店列表选择门店，挑选商品并实时查看后端报价预览后生成代下单；价格、赠品、运费与应付金额全部由后端重算为准。
         </view>
       </view>
 
@@ -301,31 +435,61 @@ onShareAppMessage(() => {
       </view>
 
       <template v-if="!result">
-        <!-- 门店 -->
+        <!-- 归属门店列表 -->
         <view class="card assisted-section">
           <view class="assisted-section__title">1. 选择归属门店</view>
           <view class="assisted-section__hint">
-            输入归属门店 ID 查询（仅可为本人的归属门店代下单）；后端将校验门店归属业务员。
+            仅展示本人名下负责门店，可按门店名称/编号搜索并分页加载。
           </view>
           <view class="assisted-lookup">
             <input
-              v-model="storeIdInput"
+              v-model="storeKeyword"
               class="assisted-input assisted-lookup__input"
-              type="number"
-              maxlength="20"
-              placeholder="请输入归属门店 ID"
+              maxlength="64"
+              placeholder="搜索门店名称 / 编号"
+              confirm-type="search"
+              @confirm="loadStores(true)"
             />
-            <view class="btn-primary assisted-lookup__btn" :class="{ 'is-disabled': storeLookupLoading }" @tap="lookupStore">
-              <text>{{ storeLookupLoading ? '查询中…' : '查询门店' }}</text>
+            <view class="btn-primary assisted-lookup__btn" :class="{ 'is-disabled': storesLoading }" @tap="loadStores(true)">
+              <text>{{ storesLoading ? '查询中…' : '搜索' }}</text>
             </view>
           </view>
-          <view v-if="storeLookupError" class="assisted-error">{{ storeLookupError }}</view>
+          <view v-if="storesError" class="assisted-error">{{ storesError }}</view>
+          <view v-else-if="storesLoading && storeList.length === 0" class="muted assisted-empty">正在加载名下门店…</view>
+          <view v-else-if="storeList.length === 0" class="muted assisted-empty">暂无名下门店</view>
+          <scroll-view v-else scroll-y class="assisted-store-list">
+            <view
+              v-for="item in storeList"
+              :key="String(item.id)"
+              class="assisted-store-option"
+              :class="{ 'is-active': store && String(store.id) === String(item.id) }"
+              @tap="selectStore(item)"
+            >
+              <view class="assisted-store-option__main">
+                <view class="assisted-store-option__name ellipsis">{{ item.storeName }}</view>
+                <view class="assisted-store-option__meta">
+                  <text class="num">{{ item.storeNo }}</text>
+                  <text v-if="item.provinceName || item.cityName"> · {{ item.provinceName || '' }}{{ item.cityName || '' }}</text>
+                  <text> · {{ item.hasCoords ? '已录坐标' : '待录坐标' }}</text>
+                </view>
+              </view>
+              <StatusBadge :status="item.authStatus" :label="statusLabel(item.authStatus)" />
+            </view>
+          </scroll-view>
+          <view
+            v-if="storeList.length > 0 && storeList.length < storeTotal"
+            class="btn-ghost store-more"
+            :class="{ 'is-disabled': storesLoadingMore }"
+            @tap="loadStores(false)"
+          >
+            <text>{{ storesLoadingMore ? '加载中…' : `加载更多（${storeList.length}/${storeTotal}）` }}</text>
+          </view>
           <view v-if="store" class="store-summary">
             <view class="store-summary__name">{{ store.storeName }}</view>
             <view class="store-summary__meta">
               <text class="num">{{ store.storeNo }}</text>
               <text> · ID {{ store.id }}</text>
-              <text v-if="store.authStatus"> · {{ statusLabel(store.authStatus) }}</text>
+              <text> · {{ statusLabel(store.authStatus) }}</text>
             </view>
             <view class="store-summary__meta">
               {{ store.provinceName || '' }}{{ store.cityName || '' }}{{ store.address || '' }}
@@ -333,35 +497,83 @@ onShareAppMessage(() => {
           </view>
         </view>
 
-        <!-- SKU 明细 -->
-        <view class="card assisted-section">
-          <view class="assisted-section__title">2. 填写 SKU 与箱数</view>
+        <!-- 商品选择 -->
+        <view v-if="store" class="card assisted-section">
+          <view class="assisted-section__title">2. 选择商品（加入箱数自动报价）</view>
           <view class="assisted-section__hint">
-            每行填写一个 SKU ID 与整箱数量（正整数）；后端提交时重算价格、赠品与运费，前端不展示/不提交任何金额。
+            {{
+              store.authStatus === STORE_AUTH_STATUS.APPROVED
+                ? '商品受区域限售与上下架校验，价格由后端 4 级价重算；调整数量后自动试算报价预览。'
+                : '当前门店未认证，价格暂不展示且无法报价/代下单，请先完成门店认证。'
+            }}
           </view>
-          <view v-for="(row, index) in rows" :key="row.key" class="sku-row">
-            <view class="sku-row__index">{{ index + 1 }}</view>
+          <view class="assisted-lookup">
             <input
-              v-model="row.skuId"
-              class="assisted-input sku-row__sku"
-              type="number"
-              maxlength="20"
-              placeholder="SKU ID"
+              v-model="productKeyword"
+              class="assisted-input assisted-lookup__input"
+              maxlength="64"
+              placeholder="搜索商品名称 / 编码"
+              confirm-type="search"
+              @confirm="loadProducts"
             />
-            <input
-              v-model="row.qty"
-              class="assisted-input sku-row__qty"
-              type="number"
-              maxlength="6"
-              placeholder="箱数"
-            />
-            <view class="sku-row__remove" @tap="removeRow(index)">
-              <text>删除</text>
+            <view class="btn-primary assisted-lookup__btn" @tap="loadProducts">
+              <text>{{ productsLoading ? '加载中…' : '搜索' }}</text>
             </view>
           </view>
-          <view class="btn-ghost sku-add" @tap="addRow">
-            <text>+ 添加一行 SKU</text>
+          <view v-if="productsError" class="assisted-error">{{ productsError }}</view>
+          <view v-else-if="productsLoading && products.length === 0" class="muted assisted-empty">正在加载可售商品…</view>
+          <view v-else-if="products.length === 0" class="muted assisted-empty">暂无可售商品</view>
+          <view v-else class="assisted-products">
+            <view v-for="sku in products" :key="String(sku.skuId)" class="assisted-product">
+              <view class="assisted-product__img-wrap">
+                <image
+                  v-if="isImageUrl(sku.mainImage || '')"
+                  class="assisted-product__img"
+                  :src="sku.mainImage || ''"
+                  mode="aspectFill"
+                />
+                <view v-else class="assisted-product__placeholder">
+                  <text>箱</text>
+                </view>
+              </view>
+              <view class="assisted-product__main">
+                <view class="assisted-product__name ellipsis-2">{{ sku.skuName }}</view>
+                <view class="assisted-product__spec ellipsis">{{ productSpec(sku) }}</view>
+                <PriceDisplay :visible="sku.wholesalePriceVisible" :price="sku.basePrice" size="sm" />
+              </view>
+              <view class="assisted-product__stepper" @tap.stop>
+                <Stepper :value="qtyOf(sku.skuId)" @change="(next) => setQty(sku, next)" />
+              </view>
+            </view>
           </view>
+        </view>
+
+        <!-- 报价预览 -->
+        <view v-if="store && selectedItems.length > 0" class="card assisted-section">
+          <view class="assisted-section__title">报价预览（已选 {{ selectedCount }} 箱）</view>
+          <view v-if="quoteLoading" class="muted assisted-empty">正在试算报价…</view>
+          <view v-else-if="quoteError" class="assisted-error">报价校验失败：{{ quoteError }}</view>
+          <template v-else-if="quote">
+            <view v-for="item in quote.items" :key="String(item.skuId)" class="quote-line">
+              <view class="quote-line__main">
+                <view class="quote-line__name ellipsis">{{ item.skuName }}</view>
+                <view class="quote-line__sub num">¥{{ item.unitPrice }}/箱 × {{ item.qty }}</view>
+              </view>
+              <text class="quote-line__amount num">¥{{ item.lineAmount }}</text>
+            </view>
+            <view v-for="(gift, index) in quote.gifts" :key="index" class="quote-gift">
+              <text class="badge-gift quote-gift__badge">赠</text>
+              <text class="quote-gift__name ellipsis">{{ gift.giftSkuName }}</text>
+              <text class="quote-gift__qty num">×{{ gift.giftQty }}</text>
+            </view>
+            <view class="quote-total">
+              <text class="quote-total__label">商品合计（后端重算）</text>
+              <text class="quote-total__amount num-money">¥{{ quote.totalAmount }}</text>
+            </view>
+            <view class="muted quote-tip">
+              以上单价、赠品由后端报价接口实时计算；提交代下单时后端再次重算并校验库存、区域与购买规则。
+            </view>
+          </template>
         </view>
 
         <!-- 配送与结算 -->
@@ -442,13 +654,13 @@ onShareAppMessage(() => {
 
         <view v-if="submitError" class="assisted-submit-error">{{ submitError }}</view>
 
-        <view class="btn-primary assisted-submit" :class="{ 'is-disabled': submitting }" @tap="handleSubmit">
+        <view class="btn-primary assisted-submit" :class="{ 'is-disabled': submitDisabled }" @tap="handleSubmit">
           <text>{{ submitting ? '生成中…' : settlementType === SETTLEMENT_TYPE.CREDIT ? '生成待确认代下单' : '生成待付款代下单' }}</text>
         </view>
       </template>
     </template>
 
-    <PrivacyGate />
+    <PrivacyGate @accepted="handlePrivacyAccepted" />
   </view>
 </template>
 
@@ -736,4 +948,198 @@ onShareAppMessage(() => {
   color: $text-3;
   line-height: 1.6;
 }
+
+.assisted-empty {
+  padding: 16rpx 0;
+  text-align: center;
+}
+
+.assisted-store-list {
+  max-height: 480rpx;
+  margin-top: 12rpx;
+  border-radius: $r-md;
+  border: 2rpx solid $border-subtle;
+  overflow-y: auto;
+}
+
+.assisted-store-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  min-height: $hit-min;
+  padding: 16rpx 20rpx;
+  border-bottom: 2rpx solid $border-subtle;
+  background: $bg-surface;
+}
+
+.assisted-store-option:last-child {
+  border-bottom: 0;
+}
+
+.assisted-store-option.is-active {
+  background: $brand-50;
+  border-left: 4rpx solid $brand-600;
+}
+
+.assisted-store-option__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.assisted-store-option__name {
+  font-size: $fs-base;
+  font-weight: $fw-semibold;
+  color: $text-1;
+}
+
+.assisted-store-option__meta {
+  margin-top: 6rpx;
+  font-size: $fs-sm;
+  color: $text-3;
+}
+
+.store-more {
+  margin-top: 14rpx;
+}
+
+.assisted-products {
+  margin-top: 12rpx;
+}
+
+.assisted-product {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 16rpx 0;
+  border-top: 2rpx solid $border-subtle;
+}
+
+.assisted-product__img-wrap {
+  width: 128rpx;
+  height: 128rpx;
+  flex-shrink: 0;
+  border-radius: $r-md;
+  overflow: hidden;
+  background: $gray-100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.assisted-product__img {
+  width: 100%;
+  height: 100%;
+}
+
+.assisted-product__placeholder {
+  font-size: $fs-sm;
+  color: $gray-400;
+}
+
+.assisted-product__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.assisted-product__name {
+  font-size: $fs-base;
+  font-weight: $fw-medium;
+  color: $text-1;
+}
+
+.assisted-product__spec {
+  margin: 6rpx 0;
+  font-size: $fs-aux;
+  color: $text-4;
+}
+
+.assisted-product__stepper {
+  flex-shrink: 0;
+}
+
+.quote-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 14rpx 0;
+  border-top: 2rpx solid $border-subtle;
+}
+
+.quote-line__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.quote-line__name {
+  font-size: $fs-base;
+  color: $text-1;
+}
+
+.quote-line__sub {
+  margin-top: 4rpx;
+  font-size: $fs-aux;
+  color: $text-4;
+}
+
+.quote-line__amount {
+  font-size: $fs-base;
+  font-weight: $fw-semibold;
+  color: $text-1;
+}
+
+.quote-gift {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  min-height: 64rpx;
+  padding: 8rpx 0;
+  border-top: 2rpx solid $border-subtle;
+}
+
+.quote-gift__badge {
+  flex-shrink: 0;
+  height: 32rpx;
+  padding: 0 8rpx;
+  font-size: 20rpx;
+}
+
+.quote-gift__name {
+  flex: 1;
+  min-width: 0;
+  font-size: $fs-sm;
+  color: $text-2;
+}
+
+.quote-gift__qty {
+  font-size: $fs-sm;
+  color: $text-3;
+}
+
+.quote-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 12rpx;
+  padding-top: 16rpx;
+  border-top: 2rpx solid $border-subtle;
+}
+
+.quote-total__label {
+  font-size: $fs-sm;
+  color: $text-3;
+}
+
+.quote-total__amount {
+  font-size: $fs-card-title;
+  font-weight: $fw-semibold;
+  color: $text-1;
+}
+
+.quote-tip {
+  margin-top: 12rpx;
+  line-height: 1.6;
+}
+
 </style>
