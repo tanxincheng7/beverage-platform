@@ -67,7 +67,7 @@ async function handleSelect(store: StoreSummaryVo): Promise<void> {
 }
 
 function goRegister(): void {
-  uni.navigateTo({ url: '/pages/store/register' })
+  uni.navigateTo({ url: '/subpkg-store/register' })
 }
 </script>
 

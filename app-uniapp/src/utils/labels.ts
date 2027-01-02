@@ -19,6 +19,7 @@ const STATUS_LABELS: Record<string, string> = {
   SHIPPED: '已发货',
   RECEIVED: '已收货',
   COMPLETED: '已完成',
+  SETTLED: '已结清',
   CANCELLED: '已取消',
   REFUNDING: '退款中',
   REFUNDED: '已退款',
@@ -38,8 +39,26 @@ const STATUS_LABELS: Record<string, string> = {
   NORMAL: '正常',
   FROZEN: '人工冻结',
   OVERDUE_LOCKED: '逾期锁定',
+  // 售后
+  GOODS_RECEIVED: '已收货',
+  // 开票
+  SUBMITTED: '已提交',
+  PROCESSING: '开票中',
+  ISSUED: '已开票',
+  RED_FLUSHED: '已红冲',
   // 拜访
   PENDING_REVIEW: '待审核',
+  // 佣金 / 提现 / 流水
+  WAIT_REPAYMENT: '待还款',
+  PART_PAID: '部分已还',
+  WAIT_AFTER_SALE: '售后期后结算',
+  AVAILABLE: '可提现',
+  LOCKED_CLAWBACK: '锁定追偿',
+  WITHDRAWN: '已提现',
+  INVALID: '已失效',
+  REVERSAL: '冲正',
+  PAID: '已打款',
+  PENDING_REVIEW_WITHDRAW: '待审核',
   // 通用启停
   ENABLED: '启用',
   DISABLED: '停用'
@@ -53,6 +72,7 @@ const STATUS_CLASS: Record<string, string> = {
   SHIPPED: 'badge-ship',
   RECEIVED: 'badge-done',
   COMPLETED: 'badge-done',
+  SETTLED: 'badge-done',
   CANCELLED: 'badge-void',
   REFUNDED: 'badge-void',
   REFUNDING: 'badge-wait',
@@ -70,6 +90,20 @@ const STATUS_CLASS: Record<string, string> = {
   FROZEN: 'badge-frozen',
   OVERDUE_LOCKED: 'badge-overdue',
   PENDING_REVIEW: 'badge-wait',
+  GOODS_RECEIVED: 'badge-fulfill',
+  SUBMITTED: 'badge-wait',
+  PROCESSING: 'badge-wait',
+  ISSUED: 'badge-done',
+  RED_FLUSHED: 'badge-scrap',
+  WAIT_REPAYMENT: 'badge-wait',
+  PART_PAID: 'badge-wait',
+  WAIT_AFTER_SALE: 'badge-wait',
+  AVAILABLE: 'badge-done',
+  LOCKED_CLAWBACK: 'badge-scrap',
+  WITHDRAWN: 'badge-void',
+  INVALID: 'badge-void',
+  REVERSAL: 'badge-scrap',
+  PAID: 'badge-done',
   ENABLED: 'badge-done',
   DISABLED: 'badge-void'
 }
@@ -86,4 +120,14 @@ export function statusClass(status: string | null | undefined): string {
     return 'badge-void'
   }
   return STATUS_CLASS[status] ?? 'badge-void'
+}
+
+export function roleLabel(role: string): string {
+  return ROLE_LABELS[role] ?? role
+}
+
+export function permissionLabel(permission: string): string {
+  if (permission === 'ORDER_VIEW') return '查看订单'
+  if (permission === 'ORDER_PLACE') return '下单'
+  return permission
 }

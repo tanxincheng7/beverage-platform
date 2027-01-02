@@ -159,7 +159,7 @@ function goHome(): void {
 }
 
 function goRegister(): void {
-  uni.navigateTo({ url: '/pages/store/register' })
+  uni.navigateTo({ url: '/subpkg-store/register' })
 }
 </script>
 

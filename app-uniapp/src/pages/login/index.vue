@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
+import { loginWechat } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import PrivacyGate from '@/components/PrivacyGate.vue'
+import { getWechatLoginCode } from '@/utils/platform'
+import { saveToken } from '@/utils/token'
 
 const auth = useAuthStore()
 const cart = useCartStore()
@@ -13,6 +16,7 @@ const form = reactive({
 })
 const agreed = ref(false)
 const submitting = ref(false)
+const wxSubmitting = ref(false)
 
 function validate(): string | null {
   if (!/^1\d{10}$/.test(form.phone.trim())) {
@@ -43,7 +47,7 @@ async function handleLogin(): Promise<void> {
     if (auth.storeContext) {
       uni.switchTab({ url: '/pages/index/index' })
     } else {
-      uni.reLaunch({ url: '/pages/store/register' })
+      uni.reLaunch({ url: '/subpkg-store/register' })
     }
   } catch {
     // 错误提示由 request 层统一展示（AUTH_401_002 等）
@@ -52,9 +56,42 @@ async function handleLogin(): Promise<void> {
   }
 }
 
-function handleWechatLogin(): void {
-  // 后端 AuthController 尚未提供微信登录接口，这里仅保留 wx.login 入口提示，不调用任何微信 SDK 能力
-  uni.showToast({ title: '微信登录待后端接口接入，请使用手机号密码登录', icon: 'none' })
+async function handleWechatLogin(): Promise<void> {
+  if (wxSubmitting.value || submitting.value) {
+    return
+  }
+  if (!agreed.value) {
+    uni.showToast({ title: '请先阅读并勾选同意《用户隐私政策》与《第三方 SDK 清单》', icon: 'none' })
+    return
+  }
+  wxSubmitting.value = true
+  try {
+    // 仅在小程序端通过 uni.login（编译为 wx.login）获取一次性 code，再交由后端换取登录态；
+    // 服务端未开通或失败时直接展示后端返回消息，绝不伪造登录态。
+    const code = await getWechatLoginCode()
+    const vo = await loginWechat({ clientType: 'MINI', code }, true)
+    if (!vo || !vo.tokenValue) {
+      uni.showToast({ title: '微信登录未返回有效登录态，请使用手机号登录', icon: 'none' })
+      return
+    }
+    saveToken(vo.tokenName, vo.tokenValue)
+    auth.token = vo.tokenValue
+    auth.bootstrapped = false
+    await auth.bootstrap()
+    cart.reset()
+    if (auth.storeContext) {
+      uni.switchTab({ url: '/pages/index/index' })
+    } else {
+      uni.reLaunch({ url: '/subpkg-store/register' })
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '微信登录失败，请使用手机号密码登录'
+    if (!/cancel|取消/i.test(message)) {
+      uni.showToast({ title: message, icon: 'none', duration: 3000 })
+    }
+  } finally {
+    wxSubmitting.value = false
+  }
 }
 
 function openLegal(): void {
@@ -114,8 +151,8 @@ function openLegal(): void {
       </view>
 
       <!-- #ifdef MP-WEIXIN -->
-      <view class="login-wx-btn" @tap="handleWechatLogin">
-        <text class="login-wx-btn__text">微信一键登录（接口待接入）</text>
+      <view class="login-wx-btn" :class="{ 'is-disabled': wxSubmitting }" @tap="handleWechatLogin">
+        <text class="login-wx-btn__text">{{ wxSubmitting ? '微信登录中…' : '微信一键登录' }}</text>
       </view>
       <!-- #endif -->
 
@@ -260,6 +297,10 @@ function openLegal(): void {
   color: $success-700;
   font-size: $fs-base;
   font-weight: $fw-medium;
+}
+
+.login-wx-btn.is-disabled {
+  opacity: 0.6;
 }
 
 .login-tip {

@@ -23,3 +23,14 @@ export function getStoreContext(silent = true): Promise<StoreContext> {
 export function switchStore(storeId: Id | string): Promise<StoreContext> {
   return post<StoreContext>('/api/v1/auth/switch-store', { storeId: toPayloadId(storeId) })
 }
+
+export function deleteAccount(confirmText: string, silent = true): Promise<void> {
+  return post<void>('/api/v1/auth/delete-account', { confirmText }, silent)
+}
+
+export function loginWechat(
+  payload: { clientType: 'MINI' | 'APP'; code: string; bindPhone?: string },
+  silent = true
+): Promise<LoginVo> {
+  return post<LoginVo>('/api/v1/auth/login/wechat', payload, silent)
+}

@@ -220,3 +220,34 @@ export function maskPhone(phone: string | null | undefined): string {
   }
   return `${trimmed.slice(0, 3)}****${trimmed.slice(trimmed.length - 4)}`
 }
+
+/** 校验金额输入为大于 0 的合法金额字符串（最多两位小数；不使用 parseFloat） */
+export function isPositiveMoney(value: string | null | undefined): boolean {
+  const trimmed = (value ?? '').trim()
+  if (!isValidMoneyString(trimmed)) {
+    return false
+  }
+  return (compareMoney(trimmed, '0.00') ?? 0) > 0
+}
+
+/** 金额字符串列表求和（全部为合法金额才返回结果，否则返回 null） */
+export function sumMoney(values: Array<string | null | undefined>): string | null {
+  let total = '0.00'
+  for (const value of values) {
+    if (value === null || value === undefined || !isValidMoneyString(value)) {
+      return null
+    }
+    total = addMoney(total, value)
+  }
+  return total
+}
+
+/** 生成客户端幂等请求号（仅由时间戳与随机数字组成，不用于任何资金金额计算） */
+export function generateRequestNo(prefix: string): string {
+  const stamp = Date.now().toString(36).toUpperCase()
+  let random = ''
+  for (let i = 0; i < 4; i += 1) {
+    random += Math.floor(Math.random() * 10).toString()
+  }
+  return `${prefix}-${stamp}-${random}`
+}

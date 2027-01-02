@@ -1,5 +1,16 @@
 import type { Id } from './api'
 
+export interface CategoryVo {
+  id: Id
+  parentId: Id | null
+  name: string
+  icon: string | null
+  sort: number | null
+  status: string
+  createTime: string | null
+  updateTime: string | null
+}
+
 export interface StoreSkuVo {
   skuId: Id
   spuId: Id

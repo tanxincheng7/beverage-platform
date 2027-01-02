@@ -2,12 +2,17 @@ import { del, get, post } from '@/utils/request'
 import type { Id } from '@/types/api'
 import { toPayloadId } from '@/types/api'
 import type {
+  CategoryVo,
   QuoteRequest,
   QuoteResultVo,
   StoreFavoriteVo,
   StoreSkuDetailVo,
   StoreSkuVo
 } from '@/types/product'
+
+export function listStoreCategories(): Promise<CategoryVo[]> {
+  return get<CategoryVo[]>('/api/v1/store/categories')
+}
 
 export function listStoreProducts(params: { categoryId?: Id; keyword?: string } = {}): Promise<StoreSkuVo[]> {
   return get<StoreSkuVo[]>('/api/v1/store/products', { ...params })

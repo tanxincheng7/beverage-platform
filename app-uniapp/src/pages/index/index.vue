@@ -153,11 +153,11 @@ function goCart(): void {
 }
 
 function goStoreSwitch(): void {
-  uni.navigateTo({ url: '/pages/store/switch' })
+  uni.navigateTo({ url: '/subpkg-store/switch' })
 }
 
 function goRegister(): void {
-  uni.navigateTo({ url: '/pages/store/register' })
+  uni.navigateTo({ url: '/subpkg-store/register' })
 }
 
 function goDetail(skuId: Id): void {
