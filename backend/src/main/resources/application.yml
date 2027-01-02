@@ -67,6 +67,12 @@ springdoc:
 app:
   jobs:
     enabled: ${APP_JOBS_ENABLED:true}
+  upload:
+    # 单用户每日受控图片上传次数上限（Redis INCR + 2 天 TTL）
+    daily-limit: ${APP_UPLOAD_DAILY_LIMIT:200}
+  export:
+    # 单实例并发 Excel 导出上限（满载快速 429，防 OOM）
+    max-concurrent: ${APP_EXPORT_MAX_CONCURRENT:2}
 
 # 支付网关配置：默认仅在 dev/test 使用 MockPayGateway；prod Profile 启用 pay.mock.enabled=true 将启动失败。
 pay:
@@ -74,6 +80,9 @@ pay:
     enabled: ${PAY_MOCK_ENABLED:true}
 
 wechat:
+  auth:
+    # 微信一键登录占位开关：默认 false（fail-closed，返回 COMMON_400_003）；接入企业 AppID/Secret 后再切 true
+    enabled: ${WECHAT_AUTH_ENABLED:false}
   pay:
     # MOCK：base-url 指向本地仿真（WireMock）；REAL：官方 https://api.mch.weixin.qq.com
     mode: ${WECHAT_PAY_MODE:MOCK}
@@ -95,6 +104,11 @@ alipay:
   notify-url: ${ALIPAY_NOTIFY_URL:http://127.0.0.1:8080/api/v1/payments/notify/alipay}
   merchant-private-key: ${ALIPAY_MERCHANT_PRIVATE_KEY:}
   alipay-public-key: ${ALIPAY_PUBLIC_KEY:}
+
+ops:
+  alert:
+    # 巡检异常告警 Webhook（钉钉/企微机器人通用 text 消息）；默认空 = 仅打印 ERROR ALERT 日志，严禁写死真实地址
+    webhook-url: ${OPS_ALERT_WEBHOOK_URL:}
 
 management:
   endpoints:

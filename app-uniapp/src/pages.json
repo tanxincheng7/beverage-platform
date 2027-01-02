@@ -1,0 +1,200 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationStyle": "custom",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark"
+      }
+    },
+    {
+      "path": "pages/category/index",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/order/list",
+      "style": {
+        "navigationBarTitleText": "订单",
+        "enablePullDownRefresh": true,
+        "backgroundTextStyle": "dark",
+        "onReachBottomDistance": 100
+      }
+    },
+    {
+      "path": "pages/mine/index",
+      "style": {
+        "navigationBarTitleText": "我的"
+      }
+    },
+    {
+      "path": "pages/login/index",
+      "style": {
+        "navigationBarTitleText": "登录"
+      }
+    },
+    {
+      "path": "pages/product/detail",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/cart/index",
+      "style": {
+        "navigationBarTitleText": "购物车"
+      }
+    },
+    {
+      "path": "pages/order/confirm",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/legal/index",
+      "style": {
+        "navigationBarTitleText": "隐私与合规"
+      }
+    }
+  ],
+  "subPackages": [
+    {
+      "root": "subpkg-store",
+      "pages": [
+        {
+          "path": "register",
+          "style": {
+            "navigationBarTitleText": "门店入驻与认证"
+          }
+        },
+        {
+          "path": "switch",
+          "style": {
+            "navigationBarTitleText": "切换门店"
+          }
+        },
+        {
+          "path": "members",
+          "style": {
+            "navigationBarTitleText": "门店子账号"
+          }
+        }
+      ]
+    },
+    {
+      "root": "subpkg-biz",
+      "pages": [
+        {
+          "path": "order-detail",
+          "style": {
+            "navigationBarTitleText": "订单详情"
+          }
+        },
+        {
+          "path": "payment",
+          "style": {
+            "navigationBarTitleText": "收银台"
+          }
+        },
+        {
+          "path": "credit",
+          "style": {
+            "navigationBarTitleText": "月结赊销与预存款"
+          }
+        },
+        {
+          "path": "return-create",
+          "style": {
+            "navigationBarTitleText": "申请售后"
+          }
+        },
+        {
+          "path": "return-list",
+          "style": {
+            "navigationBarTitleText": "我的售后"
+          }
+        },
+        {
+          "path": "return-detail",
+          "style": {
+            "navigationBarTitleText": "售后详情"
+          }
+        },
+        {
+          "path": "invoice",
+          "style": {
+            "navigationBarTitleText": "发票管理"
+          }
+        },
+        {
+          "path": "invoice-create",
+          "style": {
+            "navigationBarTitleText": "申请开票"
+          }
+        },
+        {
+          "path": "invoice-detail",
+          "style": {
+            "navigationBarTitleText": "开票详情"
+          }
+        }
+      ]
+    },
+    {
+      "root": "subpkg-sfa",
+      "pages": [
+        {
+          "path": "visit",
+          "style": {
+            "navigationBarTitleText": "拜访打卡"
+          }
+        },
+        {
+          "path": "assisted-order",
+          "style": {
+            "navigationBarTitleText": "代下单"
+          }
+        },
+        {
+          "path": "commission",
+          "style": {
+            "navigationBarTitleText": "推广奖励与提现"
+          }
+        }
+      ]
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "饮料整箱订货",
+    "navigationBarBackgroundColor": "#FFFFFF",
+    "backgroundColor": "#F4F7FA"
+  },
+  "tabBar": {
+    "color": "#6B7887",
+    "selectedColor": "#0A72E0",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页"
+      },
+      {
+        "pagePath": "pages/category/index",
+        "text": "分类"
+      },
+      {
+        "pagePath": "pages/order/list",
+        "text": "订单"
+      },
+      {
+        "pagePath": "pages/mine/index",
+        "text": "我的"
+      }
+    ]
+  }
+}

@@ -15,11 +15,13 @@ import com.beverage.platform.common.api.ApiResult;
 import com.beverage.platform.customer.dto.AssignSalesmanRequest;
 import com.beverage.platform.customer.dto.HandoverRequest;
 import com.beverage.platform.customer.dto.HandoverResultVo;
+import com.beverage.platform.customer.dto.SalesmanOptionVo;
 import com.beverage.platform.customer.dto.StoreAuditRequest;
 import com.beverage.platform.customer.dto.StoreDetailVo;
 import com.beverage.platform.customer.service.CustomerStoreService;
 import com.beverage.platform.customer.service.HandoverService;
 import com.beverage.platform.customer.service.SalesmanAssignService;
+import com.beverage.platform.customer.service.SalesmanDirectoryService;
 
 import cn.dev33.satoken.annotation.SaCheckRole;
 import cn.dev33.satoken.annotation.SaMode;
@@ -35,16 +37,26 @@ public class AdminCustomerController {
     private final CustomerStoreService customerStoreService;
     private final SalesmanAssignService salesmanAssignService;
     private final HandoverService handoverService;
+    private final SalesmanDirectoryService salesmanDirectoryService;
     private final CurrentUserContextFacade currentUserContextFacade;
 
     public AdminCustomerController(CustomerStoreService customerStoreService,
                                    SalesmanAssignService salesmanAssignService,
                                    HandoverService handoverService,
+                                   SalesmanDirectoryService salesmanDirectoryService,
                                    CurrentUserContextFacade currentUserContextFacade) {
         this.customerStoreService = customerStoreService;
         this.salesmanAssignService = salesmanAssignService;
         this.handoverService = handoverService;
+        this.salesmanDirectoryService = salesmanDirectoryService;
         this.currentUserContextFacade = currentUserContextFacade;
+    }
+
+    @Operation(summary = "启用业务员下拉选项（手机号脱敏）")
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN", "SALES_MANAGER"}, mode = SaMode.OR)
+    @GetMapping("/salesmen")
+    public ApiResult<List<SalesmanOptionVo>> listSalesmen() {
+        return ApiResult.ok(salesmanDirectoryService.listEnabledSalesmen());
     }
 
     @Operation(summary = "后台门店列表（SUPER_ADMIN / ADMIN / SALES_MANAGER）")

@@ -13,9 +13,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import com.beverage.platform.common.exception.BizException;
+import com.beverage.platform.common.exception.CommonErrorCode;
 import com.beverage.platform.credit.facade.CreditMaintenanceFacade;
 import com.beverage.platform.customer.facade.CustomerMaintenanceFacade;
 import com.beverage.platform.dist.facade.DistMaintenanceFacade;
+import com.beverage.platform.job.reconcile.ReconcileReportVo;
+import com.beverage.platform.job.reconcile.ReconciliationService;
 import com.beverage.platform.order.facade.OrderMaintenanceFacade;
 import com.beverage.platform.payment.facade.PaymentCompensationFacade;
 
@@ -41,6 +45,7 @@ public class PlatformMaintenanceScheduler {
     public static final String LOCK_CREDIT_OVERDUE_SCAN = "job:credit-overdue-scan";
     public static final String LOCK_CREDIT_REPAY_REMIND = "job:credit-repay-remind";
     public static final String LOCK_DIST_COMMISSION_UNLOCK = "job:dist-commission-unlock";
+    public static final String LOCK_RECONCILE = "job:reconcile";
 
     private final DataSource dataSource;
     private final PaymentCompensationFacade paymentCompensationFacade;
@@ -48,19 +53,22 @@ public class PlatformMaintenanceScheduler {
     private final CustomerMaintenanceFacade customerMaintenanceFacade;
     private final CreditMaintenanceFacade creditMaintenanceFacade;
     private final DistMaintenanceFacade distMaintenanceFacade;
+    private final ReconciliationService reconciliationService;
 
     public PlatformMaintenanceScheduler(DataSource dataSource,
                                         PaymentCompensationFacade paymentCompensationFacade,
                                         OrderMaintenanceFacade orderMaintenanceFacade,
                                         CustomerMaintenanceFacade customerMaintenanceFacade,
                                         CreditMaintenanceFacade creditMaintenanceFacade,
-                                        DistMaintenanceFacade distMaintenanceFacade) {
+                                        DistMaintenanceFacade distMaintenanceFacade,
+                                        ReconciliationService reconciliationService) {
         this.dataSource = dataSource;
         this.paymentCompensationFacade = paymentCompensationFacade;
         this.orderMaintenanceFacade = orderMaintenanceFacade;
         this.customerMaintenanceFacade = customerMaintenanceFacade;
         this.creditMaintenanceFacade = creditMaintenanceFacade;
         this.distMaintenanceFacade = distMaintenanceFacade;
+        this.reconciliationService = reconciliationService;
     }
 
     // ---------- 每 2 分钟：PAYING 支付单主动查单补偿 ----------
@@ -171,6 +179,41 @@ public class PlatformMaintenanceScheduler {
 
     public boolean runUnlockCommissions() {
         return runWithLock(LOCK_DIST_COMMISSION_UNLOCK, () -> distMaintenanceFacade.unlockAvailableCommissions());
+    }
+
+    // ---------- 每日 04:00：只读资金/库存守恒巡检（异常时发送告警，不修改账本） ----------
+
+    @Scheduled(cron = "0 0 4 * * *", zone = "Asia/Shanghai")
+    public void scheduledReconcile() {
+        runReconcile();
+    }
+
+    public boolean runReconcile() {
+        return runWithLock(LOCK_RECONCILE, () -> reconciliationService.reconcile());
+    }
+
+    /** 手动触发（与定时任务共用 GET_LOCK('job:reconcile', 0)，锁冲突时返回 409 COMMON_409_001） */
+    public ReconcileReportVo reconcileNow() {
+        ReconcileReportVo[] holder = new ReconcileReportVo[1];
+        RuntimeException[] failure = new RuntimeException[1];
+        boolean acquired = runWithLock(LOCK_RECONCILE, () -> {
+            try {
+                holder[0] = reconciliationService.reconcile();
+            } catch (RuntimeException e) {
+                failure[0] = e;
+                throw e;
+            }
+        });
+        if (!acquired) {
+            throw new BizException(CommonErrorCode.CONFLICT, "对账巡检任务正在执行，请稍后重试");
+        }
+        if (failure[0] != null) {
+            throw failure[0];
+        }
+        if (holder[0] == null) {
+            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "对账巡检执行失败");
+        }
+        return holder[0];
     }
 
     /**

@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.beverage.platform.common.context.StoreContext;
+import com.beverage.platform.common.enums.CategoryStatus;
 import com.beverage.platform.common.enums.ProductStatus;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
@@ -21,11 +22,13 @@ import com.beverage.platform.common.policy.WholesalePricePolicy;
 import com.beverage.platform.common.spi.StoreContextProvider;
 import com.beverage.platform.common.spi.StoreProfileInfo;
 import com.beverage.platform.common.spi.StoreProfileProvider;
+import com.beverage.platform.product.dto.CategoryVo;
 import com.beverage.platform.product.dto.LadderPriceVo;
 import com.beverage.platform.product.dto.QuoteRequest;
 import com.beverage.platform.product.dto.QuoteResultVo;
 import com.beverage.platform.product.dto.StoreSkuDetailVo;
 import com.beverage.platform.product.dto.StoreSkuVo;
+import com.beverage.platform.product.entity.Category;
 import com.beverage.platform.product.entity.ProductSku;
 import com.beverage.platform.product.entity.ProductSpu;
 import com.beverage.platform.product.entity.SkuAreaRule;
@@ -38,6 +41,7 @@ import com.beverage.platform.product.facade.ProductPricingFacade;
 import com.beverage.platform.product.facade.PromoGiftFacade;
 import com.beverage.platform.product.facade.PromoItem;
 import com.beverage.platform.product.facade.PurchaseItem;
+import com.beverage.platform.product.mapper.CategoryMapper;
 import com.beverage.platform.product.mapper.ProductSkuMapper;
 import com.beverage.platform.product.mapper.ProductSpuMapper;
 import com.beverage.platform.product.mapper.SkuLadderPriceMapper;
@@ -58,6 +62,7 @@ public class StoreProductService {
     private final SkuLadderPriceMapper ladderPriceMapper;
     private final ProductPricingFacade pricingFacade;
     private final PromoGiftFacade promoGiftFacade;
+    private final CategoryMapper categoryMapper;
 
     public StoreProductService(StoreContextProvider storeContextProvider,
                                StoreProfileProvider storeProfileProvider,
@@ -67,7 +72,8 @@ public class StoreProductService {
                                SkuStorePriceMapper storePriceMapper,
                                SkuLadderPriceMapper ladderPriceMapper,
                                ProductPricingFacade pricingFacade,
-                               PromoGiftFacade promoGiftFacade) {
+                               PromoGiftFacade promoGiftFacade,
+                               CategoryMapper categoryMapper) {
         this.storeContextProvider = storeContextProvider;
         this.storeProfileProvider = storeProfileProvider;
         this.areaRuleEvaluator = areaRuleEvaluator;
@@ -77,13 +83,38 @@ public class StoreProductService {
         this.ladderPriceMapper = ladderPriceMapper;
         this.pricingFacade = pricingFacade;
         this.promoGiftFacade = promoGiftFacade;
+        this.categoryMapper = categoryMapper;
+    }
+
+    /** 门店端启用分类列表（仅 status=ENABLED，按 sort ASC, id ASC；给移动端分类页展示真实分类名） */
+    public List<CategoryVo> listStoreCategories() {
+        StoreContext ctx = storeContextProvider.currentStoreContext();
+        requireProfile(ctx.currentStoreId());
+        return categoryMapper.selectList(new LambdaQueryWrapper<Category>()
+                        .eq(Category::getStatus, CategoryStatus.ENABLED.name())
+                        .orderByAsc(Category::getSort)
+                        .orderByAsc(Category::getId))
+                .stream()
+                .map(CategoryVo::from)
+                .toList();
     }
 
     public List<StoreSkuVo> listStoreProducts(Long categoryId, String keyword) {
         StoreContext ctx = storeContextProvider.currentStoreContext();
         StoreProfileInfo profile = requireProfile(ctx.currentStoreId());
         boolean priceVisible = WholesalePricePolicy.canViewWholesalePrice(ctx.storeAuthStatus());
+        return listProductsInternal(profile, priceVisible, categoryId, keyword);
+    }
 
+    /** 业务员代下单选品：显式按归属门店重算区域限售与防扒价（调用方须先校验门店归属业务员） */
+    public List<StoreSkuVo> listStoreProductsForStore(Long storeId, Long categoryId, String keyword) {
+        StoreProfileInfo profile = requireProfile(storeId);
+        boolean priceVisible = WholesalePricePolicy.canViewWholesalePrice(profile.authStatus());
+        return listProductsInternal(profile, priceVisible, categoryId, keyword);
+    }
+
+    private List<StoreSkuVo> listProductsInternal(StoreProfileInfo profile, boolean priceVisible,
+                                                  Long categoryId, String keyword) {
         LambdaQueryWrapper<ProductSpu> spuWrapper = new LambdaQueryWrapper<ProductSpu>()
                 .eq(ProductSpu::getStatus, ProductStatus.ON_SHELF.name());
         if (categoryId != null) {
@@ -197,16 +228,29 @@ public class StoreProductService {
         if (!WholesalePricePolicy.canViewWholesalePrice(ctx.storeAuthStatus())) {
             throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
         }
-        if (request == null || request.items() == null || request.items().isEmpty()) {
+        return quoteInternal(ctx.currentStoreId(), request == null ? null : request.items());
+    }
+
+    /** 业务员代下单报价：按归属门店认证状态防扒价，复用价格/区域/MOQ/买赠同一套重算逻辑 */
+    public QuoteResultVo quoteForStore(Long storeId, List<PurchaseItem> items) {
+        StoreProfileInfo profile = requireProfile(storeId);
+        if (!WholesalePricePolicy.canViewWholesalePrice(profile.authStatus())) {
+            throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
+        }
+        return quoteInternal(storeId, items);
+    }
+
+    private QuoteResultVo quoteInternal(Long storeId, List<PurchaseItem> items) {
+        if (items == null || items.isEmpty()) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "items 不能为空");
         }
-        List<PurchaseItem> merged = mergeItems(request.items());
-        pricingFacade.validatePurchaseRules(ctx.currentStoreId(), merged);
-        List<PriceQuoteSnapshot> priced = pricingFacade.calculatePrices(ctx.currentStoreId(), merged);
+        List<PurchaseItem> merged = mergeItems(items);
+        pricingFacade.validatePurchaseRules(storeId, merged);
+        List<PriceQuoteSnapshot> priced = pricingFacade.calculatePrices(storeId, merged);
         List<PromoItem> promoItems = priced.stream()
                 .map(p -> new PromoItem(p.skuId(), p.skuName(), p.qty(), p.lineAmount()))
                 .toList();
-        List<GiftSnapshot> gifts = promoGiftFacade.calculateGifts(ctx.currentStoreId(), promoItems);
+        List<GiftSnapshot> gifts = promoGiftFacade.calculateGifts(storeId, promoItems);
         BigDecimal goodsAmount = priced.stream()
                 .map(PriceQuoteSnapshot::lineAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)

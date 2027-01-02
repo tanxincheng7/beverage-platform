@@ -76,9 +76,15 @@
 
 ## 4. 门店端订单接口（`/api/v1/store/orders/**`，`@RequireStoreMember`；门店归属一律取 `StoreContext.currentStoreId`）
 
-### 4.1 `POST /api/v1/store/orders`（自助下单，现结）
-- 请求体：`{ "items": [{"skuId":8001,"qty":2}], "deliveryType": "OWN_DELIVERY", "payChannel": "OFFLINE_TRANSFER", "freightTemplateId": 123, "expectedPayableAmount": "120.00", "receiverName": "...", "receiverPhone": "...", "receiverAddress": "...", "remark": "..." }`
-  - `items` 不能为空；`deliveryType ∈ THIRD_PARTY_LOGISTICS|OWN_DELIVERY|STORE_PICKUP`；`payChannel ∈ WECHAT_JSAPI|WECHAT_APP|ALIPAY_APP|OFFLINE_TRANSFER`（禁止 `CREDIT`）；`freightTemplateId` 可选（缺省运费 `0.00`，传入时由 `FreightFacade` 计算，`STORE_PICKUP` 固定 `0.00`）；收货人字段缺省用门店联系信息。
+### 4.1 `POST /api/v1/store/orders`（自助下单：现结 / 门店 OWNER 自助赊销）
+- 请求体：`{ "items": [{"skuId":8001,"qty":2}], "deliveryType": "OWN_DELIVERY", "settlementType": "CASH|CREDIT", "payChannel": "OFFLINE_TRANSFER", "freightTemplateId": 123, "expectedPayableAmount": "120.00", "receiverName": "...", "receiverPhone": "...", "receiverAddress": "...", "remark": "..." }`
+  - `items` 不能为空；`deliveryType ∈ THIRD_PARTY_LOGISTICS|OWN_DELIVERY|STORE_PICKUP`；`settlementType` 可选，缺省 `CASH`；
+  - `settlementType=CASH`（缺省）：`payChannel` 必填且 `∈ WECHAT_JSAPI|WECHAT_APP|ALIPAY_APP|OFFLINE_TRANSFER`（禁止 `CREDIT`）；`freightTemplateId` 可选（缺省运费 `0.00`，传入时由 `FreightFacade` 计算，`STORE_PICKUP` 固定 `0.00`）；收货人字段缺省用门店联系信息；订单进入 `WAIT_PAY`；
+  - `settlementType=CREDIT`（**仅当前门店成员 `OWNER` 可用**）：`STAFF` 调用返回 `403 AUTH_403_002`；`payChannel` 忽略并服务端强制写 `CREDIT`；其余价格/赠品/运费/锁库/`expectedPayableAmount` 校验与现结一致；
+    - 事务内调用 `CreditOrderSpi.freezeForConfirm(orderId, storeId, totalAmount, userId)`（二次校验授信账户 `status=NORMAL`、`manual_frozen=0`、`overdue_locked=0`、无逾期未结清账单且可用额度足额并原子冻结，写 `CREDIT_FREEZE` 只增账本）；
+    - 成功后订单**直接为 `PAID_WAIT_PICK`（不经过 `WAIT_PAY`）**：回写 `credit_account_id`、`credit_frozen_amount`、`paid_amount=totalAmount`、`pay_time`、`owner_confirm_user_id`、`owner_confirm_time`，并更新 `biz_store.last_order_at`；
+    - 授信冻结失败（`409 CREDIT_409_002` 逾期锁定 / `409 CREDIT_409_001` 人工冻结 / `409 CREDIT_409_003` 额度不足等）→ 抛错触发**整事务回滚**：刚生成的订单/明细/锁库记录/授信流水全部撤销，库存不泄漏；
+    - `CreditOrderSpi` 缺失时 fail-closed `400 COMMON_400_003`；快速失败不落单。
 - 处理（全部后端重算，绝不信任前端金额/单价/运费）：
   1. 门店 `auth_status != APPROVED` → `400 STORE_400_001`；
   2. `ProductPricingFacade.validatePurchaseRules`（上架/区域/MOQ/混批/赠品不可单卖）；
@@ -86,13 +92,20 @@
   4. `WarehouseFacade.matchWarehouse(store.province, store.city)` 默认选仓；
   5. `totalAmount = goodsAmount + freightAmount`（无折扣，折扣=0；`HALF_UP` 2 位）；若传 `expectedPayableAmount` 且与后端 `totalAmount` 不等 → `409 ORDER_409_005`；
   6. 生成 `orderNo = "ORD" + id`；原子锁库 `WarehouseStockFacade.lockStocks(warehouseId, 主品+赠品合并, orderNo, userId)`，任一库存不足整体回滚（`409 WAREHOUSE_409_002`）；
-  7. 写 `biz_order`（`source=SELF`, `settlement_type=CASH`, `status=WAIT_PAY`, `offline_verify_status=NOT_REQUIRED`, 价格/赠品/门店/收货人快照, `lock_expire_time = now + assisted_order_lock_hours`）与 `biz_order_item`（主品行 + GIFT 行）。
+  7. 写 `biz_order`（`source=SELF`, `offline_verify_status=NOT_REQUIRED`, 价格/赠品/门店/收货人快照, `lock_expire_time = now + assisted_order_lock_hours`）与 `biz_order_item`（主品行 + GIFT 行）：
+     - 现结：`settlement_type=CASH`, `pay_channel` 为请求真实渠道, `status=WAIT_PAY`；
+     - 赊销（仅 OWNER）：`settlement_type=CREDIT`, `pay_channel=CREDIT`, `status=PAID_WAIT_PICK`，随后 `CreditOrderSpi.freezeForConfirm` 冻结并回写 `credit_account_id/credit_frozen_amount/paid_amount/pay_time/owner_confirm_user_id/owner_confirm_time` 与 `biz_store.last_order_at`；冻结失败整事务回滚（订单、明细、锁库、账本均撤销）。
 - 响应 `data`：`StoreOrderDetailVo`。
-- 错误码：`STORE_400_001`、`PRODUCT_404_001/409_001/422_001~004`、`WAREHOUSE_409_002`、`ORDER_409_005`、`COMMON_400_001`。
+- 错误码：`STORE_400_001`、`PRODUCT_404_001/409_001/422_001~004`、`WAREHOUSE_409_002`、`ORDER_409_005`、`COMMON_400_001`、`COMMON_400_003`、`AUTH_403_002`（非 OWNER 自助赊销）、`CREDIT_404_001/409_001/409_002/409_003`（授信账户不存在/冻结/逾期锁定/额度不足，整单回滚）。
 
 ### 4.2 查询
 - `GET /api/v1/store/orders?status=` — 当前门店订单列表（`source` 不限），`StoreOrderSummaryVo[]`（`id, orderNo, status, source, settlementType, deliveryType, warehouseId, goodsAmount, freightAmount, totalAmount, paidAmount, giftRefAmount, gross? , payChannel, offlineVerifyStatus, createTime, shippedTime, autoReceiveAt, lockExpireTime, cancelType`）。
+- `GET /api/v1/store/orders/page?status=&page=1&size=20` — 当前门店订单**分页**列表（`@RequireStoreMember`，严格按服务端 `currentStoreId` 过滤，跨门店不可见；支持 `status` 筛选，非法 `status` → 400 `COMMON_400_001`；`page ≥ 1`、`size 1~100` 默认 20），按 `id DESC`，返回 `PageResultVo<StoreOrderSummaryVo>`：`{ records, total, page, size }`。
 - `GET /api/v1/store/orders/{id}` — 详情（含 `items` 主品与 GIFT 行全部快照字段、`deliverySlip` 元信息中的物流/司机字段、`ownerConfirm*`）；非本店订单 → `403 ORDER_403_001`（IDOR）。
+- `POST /api/v1/store/orders/preview-freight` — 门店端运费试算预览（`@RequireStoreMember`；门店须 `APPROVED` 否则 `400 STORE_400_001`）：
+  - 请求体：`{ "items": [{"skuId": 8001, "qty": 2}], "deliveryType": "STORE_PICKUP|OWN_DELIVERY|THIRD_PARTY_LOGISTICS", "freightTemplateId": 123 }`（仅接受 `skuId+qty`，忽略任何前端金额字段；`freightTemplateId` 可选，缺省与下单口径一致运费 `0.00`）；
+  - 后端按 4 级价重算 `goodsAmount`，并调用 `FreightFacade` 使用门店档案省/市与配送方式计算 `freightAmount`：**`STORE_PICKUP` 固定 `0.00`**；`OWN_DELIVERY`/`THIRD_PARTY_LOGISTICS` 传入 `freightTemplateId` 时按模板（FIXED/FREE/BY_AMOUNT + region_rules 省/市覆盖）计算；
+  - 响应 `data`：`FreightPreviewVo { goodsAmount, freightAmount, totalAmount, deliveryType }`（`totalAmount = goodsAmount + freightAmount`，HALF_UP 2 位；不落库、不锁库）。
 
 ### 4.3 `POST /api/v1/store/orders/{id}/cancel`（仅 `OWNER`，`@RequireStoreOwner`）
 - 非本店 → `403 ORDER_403_001`。
@@ -128,8 +141,12 @@
 - 事务：`CreditOrderSpi.freezeForConfirm(orderId, storeId, totalAmount, userId)`（**必须二次校验授信账户 `status=='NORMAL'` 且可用额度足额并原子冻结**，不满足由 SPI 抛出如 `CREDIT_409_002` 等错误码；SPI 无实现 → `COMMON_400_003`）→ CAS `WAIT_OWNER_CONFIRM → PAID_WAIT_PICK`（**不经 `WAIT_PAY`**），写 `owner_confirm_user_id / owner_confirm_time / owner_confirm_ip`（服务端取 `X-Forwarded-For` 首段或 remoteAddr）、`credit_account_id`、`credit_frozen_amount`、`credit_frozen_amount` 与 `paid_amount`（=totalAmount）、`pay_time`；更新门店 `last_order_at`。
 - 响应 `data`：`StoreOrderDetailVo`。
 
-## 5. 后台订单接口（`/api/v1/admin/orders/**`，`SUPER_ADMIN` / `ADMIN` / `WAREHOUSE`）
+## 5. 后台订单接口（`/api/v1/admin/orders/**`，`SUPER_ADMIN` / `ADMIN` / `WAREHOUSE`；分页列表额外允许 `FINANCE`）
 
+- `GET /api/v1/admin/orders?orderNo=&storeId=&status=&deliveryType=&settlementType=&isProxyOrder=&startTime=&endTime=&page=1&size=20` — 只读分页查询，角色 `SUPER_ADMIN` / `ADMIN` / `WAREHOUSE` / `FINANCE`（其他角色 403 `AUTH_403_001`）：
+  - `orderNo` 模糊匹配；`status`（`OrderStatus`）、`deliveryType`（`DeliveryType`）、`settlementType`（`SettlementType`）非法值 → `400 COMMON_400_001`；`isProxyOrder=true` 仅 `source=ASSISTED`（模式 A 代下单），`false` 为 `source <> ASSISTED`；
+  - `startTime` / `endTime`（`yyyy-MM-dd HH:mm:ss`，匹配 `create_time`，同时提供时 `startTime <= endTime`，否则 400）；`page` 默认 1 且 ≥1，`size` 默认 20 且 1~100；
+  - 按 `create_time DESC, id DESC` 排序，返回 `PageResultVo<AdminOrderSummaryVo>`：`{ records, total, page, size }`；`AdminOrderSummaryVo` = `{ id, orderNo, source, proxyOrder, status, settlementType, deliveryType, payChannel, offlineVerifyStatus, storeId, storeName, warehouseId, salesmanId, receiverName, receiverPhoneMasked, goodsAmount, freightAmount, totalAmount, paidAmount, refundedAmount, giftRefAmount, lockExpireTime, shippedTime, createTime }`；**收货手机号统一脱敏**（`receiverPhoneMasked`，如 `138****5678`），响应不含任何明文手机号。
 - `GET /api/v1/admin/orders/{id}` — 详情（含明细，后台角色可看全部）。
 - `POST /api/v1/admin/orders/{id}/start-picking` — 仅 `PAID_WAIT_PICK`；CAS `status='PICKING', pick_time=now, pick_by=operator, version=version+1 WHERE id=? AND status='PAID_WAIT_PICK' AND version=?`；同操作人重复点击且已 `PICKING` → 幂等返回当前订单；已被他人配货/状态变化 → `409 ORDER_409_001`。
 - `POST /api/v1/admin/orders/{id}/reassign-warehouse` — 请求体 `{ "warehouseId": 7002 }`：
@@ -143,7 +160,7 @@
   - 若 `settlement_type=CREDIT`：调用 `CreditOrderSpi.onOrderShipped(orderId, storeId, totalAmount, shippedAt)`（SPI 缺失 → `COMMON_400_003` 回滚）；
   - 佣金出库事件（`OrderShippedCommissionHook.onOrderShipped`）仅携带实际出库主品行：排除赠品行与剩余可发箱数 `<= 0` 的行，`qty = qty - refunded_qty`，`lineAmount = round(line_amount * shippedQty / qty, 2, HALF_UP)`，事件 `goodsAmount` 为实际出库主品行金额之和，并透传 `preShipReturnedMain`（出库前已完结未出库主品退货净额 = 原行金额 - 实际出库行金额）供佣金按比例追回对齐（未出库已退箱数不多计佣金）。
 - `GET /api/v1/admin/orders/{id}/delivery-slip` — 三联送货单数据（`241mm × 140mm` 模板）：仅 `PICKING`/`SHIPPED` 可打印，原子 `UPDATE biz_order SET print_count = print_count + 1 WHERE id=? AND status IN ('PICKING','SHIPPED')`（`affected==1` 否则 `ORDER_409_001`）；
-  - 响应 `data`：`DeliverySlipVo { orderId, orderNo, printCount, printedAt, storeName, receiverName, receiverPhone, receiverAddress, deliveryType, warehouseId, warehouseName, items: [DeliverySlipItemVo { itemType, skuName, spec, qty, unitPrice, lineAmount }], goodsAmount, freightAmount, giftRefAmount, totalAmount, salesmanId, driverName, driverPlate, logisticsNo, remark, shippedAt }`（仅主品行按实际可发折算：`qty = qty - refunded_qty`、`lineAmount` 按比例重算；赠品行 `itemType=GIFT, unitPrice="0.00", lineAmount="0.00"` 且 `qty` 保持原发货数量，不受出库后 `RETURN_GIFT` 归还影响；头金额按展示行重算：`goodsAmount` = 展示主品行金额之和、`giftRefAmount` = 展示赠品行参考正价 `gift_ref_price × qty` 之和、`totalAmount = goodsAmount + freightAmount`，保证明细行合计与头金额一致）。
+  - 响应 `data`：`DeliverySlipVo { orderId, orderNo, printCount, printedAt, storeName, receiverName, receiverPhone, receiverAddress, deliveryType, warehouseId, warehouseName, items: [DeliverySlipItemVo { itemType, skuName, spec, qty, unitPrice, lineAmount }], goodsAmount, freightAmount, giftRefAmount, totalAmount, salesmanId, driverName, driverPlate, logisticsNo, remark, shippedAt, createTime }`（`createTime` 映射 `biz_order.create_time` 即真实下单时间；仅主品行按实际可发折算：`qty = qty - refunded_qty`、`lineAmount` 按比例重算；赠品行 `itemType=GIFT, unitPrice="0.00", lineAmount="0.00"` 且 `qty` 保持原发货数量，不受出库后 `RETURN_GIFT` 归还影响；头金额按展示行重算：`goodsAmount` = 展示主品行金额之和、`giftRefAmount` = 展示赠品行参考正价 `gift_ref_price × qty` 之和、`totalAmount = goodsAmount + freightAmount`，保证明细行合计与头金额一致）。
 - `POST /api/v1/admin/orders/{id}/confirm-delivery` — 请求体 `{ "deliveryProofUrl": "..." }`：仅 `OWN_DELIVERY` 且 `SHIPPED`；`deliveryProofUrl` 必填否则 `ORDER_422_003`；CAS → `RECEIVED` 写 `received_time`、`delivery_proof_url`。
 
 ## 6. 定时维护服务（供后续 `job` 调度）

@@ -12,7 +12,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -32,15 +36,44 @@ public class ExportService {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
+    private static final long PERMIT_WAIT_MILLIS = 200L;
+    private static final String BUSY_MESSAGE = "当前导出任务较多，请稍后重试";
+
     private final JdbcTemplate jdbcTemplate;
     private final ExportExcelWriter writer;
+    private final Semaphore exportPermits;
 
-    public ExportService(JdbcTemplate jdbcTemplate, ExportExcelWriter writer) {
+    public ExportService(JdbcTemplate jdbcTemplate, ExportExcelWriter writer,
+                         @Value("${app.export.max-concurrent:2}") int maxConcurrent) {
         this.jdbcTemplate = jdbcTemplate;
         this.writer = writer;
+        this.exportPermits = new Semaphore(Math.max(1, maxConcurrent));
+    }
+
+    /** 轻量进程内并发信号量：默认最多 2 个导出并发，满载快速返回 429，防瞬时堆积 OOM */
+    byte[] runWithExportPermit(Supplier<byte[]> action) {
+        boolean acquired;
+        try {
+            acquired = exportPermits.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BizException(CommonErrorCode.RATE_LIMITED, BUSY_MESSAGE);
+        }
+        if (!acquired) {
+            throw new BizException(CommonErrorCode.RATE_LIMITED, BUSY_MESSAGE);
+        }
+        try {
+            return action.get();
+        } finally {
+            exportPermits.release();
+        }
     }
 
     public byte[] exportOrders(LocalDate startDate, LocalDate endDate, boolean maskPhone) {
+        return runWithExportPermit(() -> doExportOrders(startDate, endDate, maskPhone));
+    }
+
+    private byte[] doExportOrders(LocalDate startDate, LocalDate endDate, boolean maskPhone) {
         DateRange range = DateRange.of(startDate, endDate);
         Timestamp from = Timestamp.valueOf(range.start().atStartOfDay());
         Timestamp to = Timestamp.valueOf(range.end().plusDays(1).atStartOfDay());
@@ -78,6 +111,10 @@ public class ExportService {
     }
 
     public byte[] exportWarehouseOutbound(LocalDate startDate, LocalDate endDate, boolean maskPhone) {
+        return runWithExportPermit(() -> doExportWarehouseOutbound(startDate, endDate, maskPhone));
+    }
+
+    private byte[] doExportWarehouseOutbound(LocalDate startDate, LocalDate endDate, boolean maskPhone) {
         DateRange range = DateRange.of(startDate, endDate);
         Timestamp from = Timestamp.valueOf(range.start().atStartOfDay());
         Timestamp to = Timestamp.valueOf(range.end().plusDays(1).atStartOfDay());
@@ -115,6 +152,10 @@ public class ExportService {
     }
 
     public byte[] exportStoreMonthlyStatement(LocalDate startDate, LocalDate endDate) {
+        return runWithExportPermit(() -> doExportStoreMonthlyStatement(startDate, endDate));
+    }
+
+    private byte[] doExportStoreMonthlyStatement(LocalDate startDate, LocalDate endDate) {
         DateRange range = DateRange.of(startDate, endDate);
         Timestamp from = Timestamp.valueOf(range.start().atStartOfDay());
         Timestamp to = Timestamp.valueOf(range.end().plusDays(1).atStartOfDay());
@@ -154,6 +195,10 @@ public class ExportService {
     }
 
     public byte[] exportCreditOverdueAging(LocalDate startDate, LocalDate endDate) {
+        return runWithExportPermit(() -> doExportCreditOverdueAging(startDate, endDate));
+    }
+
+    private byte[] doExportCreditOverdueAging(LocalDate startDate, LocalDate endDate) {
         DateRange range = DateRange.of(startDate, endDate);
         Timestamp from = Timestamp.valueOf(range.start().atStartOfDay());
         Timestamp to = Timestamp.valueOf(range.end().plusDays(1).atStartOfDay());
@@ -191,6 +236,10 @@ public class ExportService {
     }
 
     public byte[] exportCommissionPayouts(LocalDate startDate, LocalDate endDate) {
+        return runWithExportPermit(() -> doExportCommissionPayouts(startDate, endDate));
+    }
+
+    private byte[] doExportCommissionPayouts(LocalDate startDate, LocalDate endDate) {
         DateRange range = DateRange.of(startDate, endDate);
         Timestamp from = Timestamp.valueOf(range.start().atStartOfDay());
         Timestamp to = Timestamp.valueOf(range.end().plusDays(1).atStartOfDay());

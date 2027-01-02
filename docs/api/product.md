@@ -80,10 +80,13 @@
   ```
   - `BUY_X_GIFT_Y`：`thresholdQty` 必填 ≥1（`thresholdAmount` 忽略为空）；`FULL_AMOUNT_GIFT`：`thresholdAmount` 必填 >0（两位小数，`thresholdQty` 忽略为空）。
   - `giftSkuId` 必须存在（`404 PRODUCT_404_001`）且 `giftSkuId != mainSkuId`；`mainSkuId` 空表示适用全部主品；`giftQty` ≥ 1；`stackable` 缺省 `true`（映射 `per_tier` 1/0）；`maxGiftQty` 若提供 ≥1；`startTime/endTime` 若同时提供必须 `startTime <= endTime`；`status` 缺省 `ENABLED`；配置不合法统一 `422 PRODUCT_422_005`。
-- `PUT /api/v1/admin/products/promo-rules/{id}` — 全量更新同创建校验；不存在 `404 PRODUCT_404_003`。
+- `PUT /api/v1/admin/products/promo-rules/{id}` — 全量更新同创建校验；不存在 `404 PRODUCT_404_003`。显式全量落库：允许传入 `null` 清空可空字段（`mainSkuId`/`maxGiftQty`/`startTime`/`endTime`/`remark` 等），切换 `ruleType` 时未使用门槛字段置空。
 - `POST /api/v1/admin/products/promo-rules/batch-delete` — `{ "ids": [] }`。
 
 ## 2. 门店端接口（`/api/v1/store/**`，`@RequireStoreMember`，当前门店来自服务端 `StoreContext`）
+
+### 2.0 门店端启用分类列表（Sprint 3 移动端支持）
+- `GET /api/v1/store/categories` — `@RequireStoreMember`，仅返回 `biz_category.status = 'ENABLED'` 且未删除的分类，按 `sort ASC, id ASC`；响应 `CategoryVo[]`（`id, parentId, name, icon, sort, status, createTime, updateTime`），供移动端分类页展示真实分类名称（不再仅依赖 `categoryId`）。
 
 ### 2.1 商品浏览（`GET /api/v1/store/products`、`GET /api/v1/store/products/{skuId}`）
 - 仅返回 **SKU `ON_SHELF` 且所属 SPU `ON_SHELF` 且未删除且 `is_gift_only=0`** 的商品；强制经过区域防串货过滤（不可售 SKU 在列表直接过滤，详情返回 `422 PRODUCT_422_001`；已下架/不存在详情返回 `409 PRODUCT_409_001` / `404 PRODUCT_404_001`；`is_gift_only=1` 赠品专用 SKU 列表过滤，详情返回 `422 PRODUCT_422_004`）。支持 `categoryId`、`keyword`（SPU/SKU 名称模糊）。

@@ -368,7 +368,7 @@ public class OrderFulfillmentService {
                 order.getDeliveryType(), order.getWarehouseId(), warehouseName, slipItems,
                 goodsAmount, freightAmount, giftRefAmount, totalAmount,
                 order.getSalesmanId(), order.getDriverName(), order.getDriverPlate(), order.getLogisticsNo(),
-                order.getRemark(), order.getShippedTime());
+                order.getRemark(), order.getShippedTime(), order.getCreateTime());
     }
 
     /** 门店确认收货：SHIPPED → RECEIVED（本店归属校验） */

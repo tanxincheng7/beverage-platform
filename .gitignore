@@ -5,6 +5,7 @@
 *.env.*
 # 允许提交脱敏后的环境变量模板（不得包含真实口令）
 !.env.example
+!deploy/.env.prod.example
 *.pem
 *.key
 *.p12
@@ -22,6 +23,9 @@ dist/
 # 例外：后端 Java 分包 com.beverage.platform.dist 不是前端构建产物，必须纳入版本管理
 !backend/src/main/java/com/beverage/platform/dist/
 !backend/src/main/java/com/beverage/platform/dist/**
+!admin-web/src/**
+!admin-web/src/**/dist/
+!admin-web/src/**/dist/**
 unpackage/
 
 # ============================================================
@@ -41,3 +45,6 @@ unpackage/
 # 本地 Docker 数据卷
 # ============================================================
 docker/data/
+
+# WorkBuddy 本地缓存（严禁提交）
+.workbuddy/

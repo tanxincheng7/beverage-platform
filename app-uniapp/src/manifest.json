@@ -1,0 +1,123 @@
+{
+  "name": "饮料整箱订货",
+  "appid": "__UNI__BEVERAGE_PLACEHOLDER",
+  "description": "面向合作门店的整箱饮料 B2B 订货与业务管理应用",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "vueVersion": "3",
+  "uniStatistics": {
+    "enable": false
+  },
+  "app-plus": {
+    "usingComponents": true,
+    "nvueStyleCompiler": "uni-app",
+    "compilerVersion": 3,
+    "compatible": {
+      "ignoreVersion": true
+    },
+    "privacy": {
+      "prompt": "template",
+      "template": {
+        "title": "用户隐私政策",
+        "message": "欢迎使用饮料整箱订货。在您使用前，请仔细阅读《用户隐私政策》与《第三方 SDK 共享清单》。定位仅用于门店建档坐标采集与拜访打卡（gcj02，未集成任何商业地图 SDK）；相机与相册仅用于门头照、营业执照及业务凭证的拍摄与选取。在您点击“同意并继续”前，我们不会初始化任何第三方 SDK，也不会收集您的个人信息。",
+        "buttonAccept": "同意并继续",
+        "buttonRefuse": "暂不同意",
+        "second": {
+          "title": "提示",
+          "message": "不同意隐私政策将无法使用门店订货、赊销与业务功能，您可仅查看隐私政策正文或退出应用。",
+          "buttonAccept": "同意并继续",
+          "buttonRefuse": "退出应用"
+        }
+      }
+    },
+    "modules": {
+      "Geolocation": {},
+      "Camera": {},
+      "Payment": {
+        "wxpay": {},
+        "alipay": {}
+      },
+      "OAuth": {
+        "weixin": {}
+      }
+    },
+    "distribute": {
+      "android": {
+        "permissions": [
+          "<uses-permission android:name=\"android.permission.INTERNET\"/>",
+          "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>",
+          "<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\"/>",
+          "<uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\"/>",
+          "<uses-permission android:name=\"android.permission.CAMERA\"/>",
+          "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\"/>",
+          "<uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\"/>"
+        ]
+      },
+      "ios": {
+        "dSYMs": false,
+        "idfa": false,
+        "ITSAppUsesNonExemptEncryption": false,
+        "privacyDescription": {
+          "NSLocationWhenInUseUsageDescription": "仅用于门店建档坐标采集与业务员拜访打卡位置核验（gcj02），未集成高德/百度/腾讯等商业地图 SDK，不进行后台持续定位。",
+          "NSCameraUsageDescription": "仅用于拍摄门店门头照、营业执照、拜访打卡照片与售后/回单凭证。",
+          "NSPhotoLibraryUsageDescription": "仅用于从相册选择门店门头照、营业执照与业务凭证图片。",
+          "NSPhotoLibraryAddUsageDescription": "仅用于保存您主动选择的业务凭证图片。"
+        }
+      },
+      "sdkConfigs": {
+        "payment": {
+          "weixin": {
+            "__platform__": [
+              "ios",
+              "android"
+            ],
+            "appid": "__REPLACE_WECHAT_APP_ID__",
+            "UniversalLinks": "__REPLACE_WECHAT_UNIVERSAL_LINKS__"
+          },
+          "alipay": {
+            "__platform__": [
+              "ios",
+              "android"
+            ],
+            "appid": "__REPLACE_ALIPAY_APP_ID__"
+          }
+        },
+        "oauth": {
+          "weixin": {
+            "__platform__": [
+              "ios",
+              "android"
+            ],
+            "appid": "__REPLACE_WECHAT_APP_ID__",
+            "appsecret": "__REPLACE_WECHAT_APP_SECRET__",
+            "UniversalLinks": "__REPLACE_WECHAT_UNIVERSAL_LINKS__"
+          }
+        }
+      }
+    }
+  },
+  "mp-weixin": {
+    "appid": "wxREPLACE_BEFORE_UPLOAD",
+    "setting": {
+      "es6": true,
+      "postcss": true,
+      "minified": true
+    },
+    "usingComponents": true,
+    "permission": {
+      "scope.userLocation": {
+        "desc": "仅用于门店建档坐标采集与拜访打卡位置核验（gcj02），未集成任何商业地图 SDK"
+      }
+    },
+    "requiredPrivateInfos": [
+      "getLocation"
+    ]
+  },
+  "h5": {
+    "title": "饮料整箱订货",
+    "router": {
+      "mode": "hash"
+    }
+  }
+}

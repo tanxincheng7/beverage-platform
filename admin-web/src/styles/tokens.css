@@ -1,0 +1,147 @@
+/* tokens.css — 与 docs/DESIGN-SYSTEM.md v1.0 逐值一致，禁止在此文件外定义颜色字面量 */
+:root {
+  /* ---- brand ---- */
+  --brand-50:#F1F8FF; --brand-100:#E1EEFE; --brand-200:#C2DDFD; --brand-300:#92C4FB;
+  --brand-400:#56A4F7; --brand-500:#2086F0; --brand-600:#0A72E0; --brand-700:#095BB6;
+  --brand-800:#0B4A8F; --brand-900:#0C3B70;
+  --ice-50:#F4FAFF;
+  /* ---- accent ---- */
+  --cyan-50:#E7F6FA; --cyan-100:#D3EEF4; --cyan-500:#12B5CB; --cyan-700:#0A6E80;
+  --amber-50:#FFF8EB; --amber-100:#FFEBC8; --amber-200:#FFD9A0; --amber-500:#F5A524; --amber-700:#A85A00;
+  --promo-50:#FFF2E8; --promo-500:#FF7A1A; --promo-600:#E0630A;
+  /* ---- semantic ---- */
+  --success-50:#E9F8EF; --success-200:#A9E3C2; --success-500:#12A150; --success-700:#0B7A3B;
+  --warning-50:#FFF4E0; --warning-500:#F5A524;
+  --danger-50:#FDECEC;  --danger-200:#F7B9BB;  --danger-500:#E5484D;  --danger-700:#B4232A;
+  --info-50:#E8F1FE;    --info-500:#0A72E0;
+  /* ---- neutral ---- */
+  --gray-0:#FFFFFF; --gray-25:#FAFCFE; --gray-50:#F4F7FA; --gray-100:#EAEFF5;
+  --gray-200:#DCE3EC; --gray-300:#C6D0DC; --gray-400:#9AA7B6; --gray-500:#6B7887;
+  --gray-600:#4A5665; --gray-700:#333E4C; --gray-800:#16202C; --gray-900:#0E141C;
+  --text-1:#16202C; --text-2:#333E4C; --text-3:#4A5665; --text-4:#6B7887; --text-disabled:#9AA7B6;
+  --border-subtle:#E6ECF2; --border-strong:#CBD5E0;
+  --bg-page:#F4F7FA; --bg-surface:#FFFFFF; --bg-sunken:#EDF1F6;
+  /* ---- radius / shadow / motion ---- */
+  --r-xs:4px; --r-sm:6px; --r-md:8px; --r-lg:12px; --r-xl:16px; --r-full:999px;
+  --shadow-xs:0 1px 2px rgba(14,20,28,.04);
+  --shadow-sm:0 1px 3px rgba(14,20,28,.06),0 1px 2px rgba(14,20,28,.04);
+  --shadow-md:0 4px 12px rgba(14,20,28,.08);
+  --shadow-lg:0 12px 32px rgba(14,20,28,.12);
+  --shadow-brand:0 6px 16px rgba(10,114,224,.28);
+  --ease-out:cubic-bezier(.16,1,.3,1); --ease-in-out:cubic-bezier(.4,0,.2,1);
+  /* ---- type ---- */
+  --font-sans:-apple-system,BlinkMacSystemFont,"HarmonyOS Sans SC","PingFang SC","Hiragino Sans GB",
+              "Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+  --font-num:"DIN Alternate","Bahnschrift","Roboto Mono",ui-monospace,"SF Mono","Helvetica Neue",var(--font-sans);
+  --fs-11:11px; --fs-12:12px; --fs-13:13px; --fs-14:14px; --fs-16:16px;
+  --fs-18:18px; --fs-20:20px; --fs-24:24px; --fs-28:28px; --fs-32:32px;
+  /* ---- layout ---- */
+  --sidebar-w:216px; --sidebar-w-collapsed:64px; --topbar-h:56px; --content-pad:20px;
+  --table-head-h:40px; --table-row-h:44px; --drawer-w-sm:480px; --drawer-w-md:640px; --drawer-w-lg:880px;
+
+  /* ================= Element Plus 覆盖 ================= */
+  --el-color-primary:#0A72E0;
+  --el-color-primary-light-3:#56A4F7; --el-color-primary-light-5:#92C4FB;
+  --el-color-primary-light-7:#C2DDFD; --el-color-primary-light-8:#E1EEFE;
+  --el-color-primary-light-9:#F1F8FF; --el-color-primary-dark-2:#095BB6;
+  --el-color-success:#12A150; --el-color-warning:#F5A524; --el-color-danger:#E5484D; --el-color-error:#E5484D;
+  --el-color-info:#6B7887;
+  --el-text-color-primary:#16202C; --el-text-color-regular:#333E4C;
+  --el-text-color-secondary:#4A5665; --el-text-color-placeholder:#9AA7B6;
+  --el-border-color:#E6ECF2; --el-border-color-light:#EDF1F6; --el-border-color-lighter:#F1F4F8;
+  --el-border-color-extra-light:#F4F7FA; --el-border-color-strong:#CBD5E0;
+  --el-fill-color:#F4F7FA; --el-fill-color-light:#FAFCFE; --el-fill-color-lighter:#FFFFFF;
+  --el-bg-color:#FFFFFF; --el-bg-color-page:#F4F7FA; --el-bg-color-overlay:#FFFFFF;
+  --el-border-radius-base:8px; --el-border-radius-small:6px; --el-border-radius-round:999px;
+  --el-font-size-base:14px; --el-font-size-small:12px; --el-font-size-extra-small:11px;
+  --el-font-family:var(--font-sans);
+  --el-box-shadow-light:0 1px 3px rgba(14,20,28,.06),0 1px 2px rgba(14,20,28,.04);
+  --el-box-shadow:0 4px 12px rgba(14,20,28,.08);
+  --el-table-header-bg-color:#F4F7FA; --el-table-header-text-color:#4A5665;
+  --el-table-row-hover-bg-color:#F1F8FF; --el-table-border-color:#EDF1F6;
+  --el-table-text-color:#333E4C; --el-table-tr-bg-color:#FFFFFF;
+}
+
+html,body{font-family:var(--font-sans);font-size:14px;color:var(--text-1);background:var(--bg-page);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;}
+
+.num{font-family:var(--font-num);font-variant-numeric:tabular-nums lining-nums;
+  font-feature-settings:"tnum" 1,"lnum" 1;letter-spacing:.01em;}
+.num--money,.num--qty{text-align:right;}
+.num--up{color:var(--danger-500);}    /* 金额增加（红） */
+.num--down{color:var(--success-500);} /* 金额减少（绿） */
+
+/* 统一徽章（Element Plus el-tag 之外的业务徽章） */
+.badge{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;
+  border-radius:var(--r-xs);border:1px solid transparent;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;}
+.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9;}
+.badge--solid::before{display:none;}
+.badge--wait{background:#FFF4E0;color:#A85A00;border-color:#FFD9A0;}
+.badge--fulfill{background:#E7F6FA;color:#0A6E80;border-color:#A9E1EC;}
+.badge--ship{background:#E8F1FE;color:#095BB6;border-color:#BFDBFB;}
+.badge--done{background:#E9F8EF;color:#0B7A3B;border-color:#A9E3C2;}
+.badge--void{background:#F1F4F8;color:#5A6675;border-color:#DCE3EC;}
+.badge--scrap{background:#FDECEC;color:#B4232A;border-color:#F7B9BB;}
+.badge--overdue{background:#E5484D;color:#FFF;border-color:#E5484D;}
+.badge--frozen{background:#F5A524;color:#FFF;border-color:#F5A524;}
+.badge--gift{background:#FF7A1A;color:#FFF;border-color:#FF7A1A;}
+
+/* ================= 兼容 Task 3.1a 既有变量名（全部指向 M4 Token，不引入新色值） ================= */
+:root {
+  --color-primary: var(--brand-600);
+  --color-primary-light: var(--brand-500);
+  --color-primary-dark: var(--brand-700);
+  --color-primary-soft: var(--brand-50);
+  --color-secondary: var(--cyan-500);
+  --color-secondary-soft: var(--cyan-50);
+  --color-success: var(--success-500);
+  --color-success-soft: var(--success-50);
+  --color-warning: var(--warning-500);
+  --color-warning-soft: var(--warning-50);
+  --color-danger: var(--danger-500);
+  --color-danger-soft: var(--danger-50);
+  --color-info: var(--gray-500);
+  --color-info-soft: var(--gray-50);
+  --color-overdue: var(--danger-500);
+  --color-overdue-soft: var(--danger-50);
+  --color-pending: var(--amber-700);
+  --color-pending-soft: var(--amber-100);
+  --color-text-primary: var(--text-1);
+  --color-text-regular: var(--text-2);
+  --color-text-secondary: var(--text-3);
+  --color-text-placeholder: var(--text-disabled);
+  --color-border: var(--border-subtle);
+  --color-border-light: var(--border-subtle);
+  --color-bg-page: var(--bg-page);
+  --color-bg-card: var(--bg-surface);
+  --layout-sidebar-bg: var(--bg-surface);
+  --layout-sidebar-bg-hover: var(--gray-50);
+  --layout-sidebar-text: var(--text-3);
+  --layout-sidebar-text-active: var(--brand-600);
+  --layout-sidebar-active-bg: var(--brand-50);
+  --layout-topbar-bg: var(--bg-surface);
+  --layout-topbar-text: var(--text-1);
+  --layout-topbar-border: var(--border-subtle);
+  --layout-logo-bg: var(--bg-surface);
+  --layout-topbar-height: var(--topbar-h);
+  --layout-sidebar-width: var(--sidebar-w);
+  --layout-sidebar-collapsed-width: var(--sidebar-w-collapsed);
+  --radius-xs: var(--r-xs);
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-pill: var(--r-full);
+  --font-family-base: var(--font-sans);
+  --font-size-xs: var(--fs-12);
+  --font-size-sm: var(--fs-13);
+  --font-size-base: var(--fs-14);
+  --font-size-lg: var(--fs-16);
+  --font-size-xl: var(--fs-20);
+  --font-size-2xl: var(--fs-24);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+}
