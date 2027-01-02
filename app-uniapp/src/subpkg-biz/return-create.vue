@@ -9,8 +9,10 @@ import { useAuthStore } from '@/stores/auth'
 import {
   ERROR_CODE,
   GIFT_REFUND_MODE,
+  ORDER_ITEM_TYPE,
   ORDER_STATUS,
   RETURN_TYPE,
+  SETTLEMENT_TYPE,
   UPLOAD_SCENE
 } from '@/constants/enums'
 import { captureCameraImage } from '@/utils/platform'
@@ -52,11 +54,20 @@ const evidences = ref<EvidenceItem[]>([])
 const uploadingEvidence = ref(false)
 
 const isShipped = computed(() => (order.value ? SHIPPED_STATUS.has(order.value.status) : false))
-const isOrderEligible = computed(() => (order.value ? ALLOWED_ORDER_STATUS.has(order.value.status) : false))
-const normalItems = computed<OrderItemVo[]>(() =>
-  (order.value?.items ?? []).filter((item) => item.itemType !== 'GIFT')
+const isCreditUnshipped = computed(
+  () =>
+    order.value?.settlementType === SETTLEMENT_TYPE.CREDIT &&
+    !(order.value ? SHIPPED_STATUS.has(order.value.status) : false)
 )
-const hasGift = computed(() => (order.value?.items ?? []).some((item) => item.itemType === 'GIFT'))
+const isOrderEligible = computed(() =>
+  order.value ? ALLOWED_ORDER_STATUS.has(order.value.status) && !isCreditUnshipped.value : false
+)
+const normalItems = computed<OrderItemVo[]>(() =>
+  (order.value?.items ?? []).filter((item) => item.itemType !== ORDER_ITEM_TYPE.GIFT)
+)
+const hasGift = computed(() =>
+  (order.value?.items ?? []).some((item) => item.itemType === ORDER_ITEM_TYPE.GIFT)
+)
 
 const isDamage = computed(() => returnType.value === RETURN_TYPE.DAMAGE_REFUND)
 
@@ -93,7 +104,7 @@ async function loadOrder(): Promise<void> {
     normalItems.value.forEach((item) => {
       qtyMap[String(item.id)] = 0
     })
-    if (ALLOWED_ORDER_STATUS.has(detail.status)) {
+    if (ALLOWED_ORDER_STATUS.has(detail.status) && !isCreditUnshipped.value) {
       if (SHIPPED_STATUS.has(detail.status)) {
         returnType.value = RETURN_TYPE.RETURN_GOODS
         giftMode.value = ''
@@ -260,7 +271,10 @@ async function handleSubmit(): Promise<void> {
       submitError.value = apiErr?.message || '提交售后申请失败'
     }
     uni.showToast({ title: submitError.value, icon: 'none', duration: 3000 })
-    if (apiErr?.code === 'RETURN_422_002' || apiErr?.code === 'RETURN_409_002') {
+    if (
+      apiErr?.code === ERROR_CODE.RETURN_GIFT_MODE_INVALID ||
+      apiErr?.code === ERROR_CODE.RETURN_QTY_EXCEEDED
+    ) {
       await loadOrder()
     }
   } finally {
@@ -281,9 +295,15 @@ async function handleSubmit(): Promise<void> {
     </view>
 
     <view v-else-if="!isOrderEligible" class="card return-block">
-      <view class="return-block__title">当前订单状态不允许提交售后</view>
+      <view class="return-block__title">
+        {{ isCreditUnshipped ? '赊销订单未出库，暂不可申请售后' : '当前订单状态不允许提交售后' }}
+      </view>
       <view class="muted">
-        仅已支付/已出库订单（待配货、配货中、已发货、已收货、已完成）可申请售后；待付款、待确认或已取消订单请直接取消/重新下单。
+        {{
+          isCreditUnshipped
+            ? '赊销订单在未出库（未生成月结账单）时不可提交售后，请返回订单详情由门店主账号（OWNER）取消订单释放冻结额度；出库后可申请售后。'
+            : '仅已支付/已出库订单（待配货、配货中、已发货、已收货、已完成）可申请售后；待付款、待确认或已取消订单请直接取消/重新下单。'
+        }}
       </view>
     </view>
 
@@ -295,7 +315,7 @@ async function handleSubmit(): Promise<void> {
         </view>
         <view class="return-order-card__meta">
           <text>应付 ¥{{ order.totalAmount }}</text>
-          <text v-if="order.settlementType === 'CREDIT'"> · 月结赊销</text>
+          <text v-if="order.settlementType === SETTLEMENT_TYPE.CREDIT"> · 月结赊销</text>
           <text v-else> · 现结</text>
         </view>
         <view class="return-rule-tip">

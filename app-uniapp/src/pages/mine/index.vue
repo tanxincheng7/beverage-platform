@@ -14,9 +14,12 @@ import type { VisitDashboardVo } from '@/types/sfa'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import {
+  COMMISSION_ENTRY_TYPE,
+  COMMISSION_LEDGER_STATUS,
   CREDIT_ACCOUNT_STATUS,
   ERROR_CODE,
   MEMBER_ROLE,
+  ROLE_CODE,
   ORDER_STATUS,
   RETURN_STATUS,
   STORE_AUTH_STATUS
@@ -39,7 +42,7 @@ const cart = useCartStore()
 const loading = ref(false)
 
 const hasOwnerRole = computed(() => auth.storeContext?.memberRole === MEMBER_ROLE.OWNER)
-const hasSalesmanRole = computed(() => auth.roles.includes('SALESMAN'))
+const hasSalesmanRole = computed(() => auth.roles.includes(ROLE_CODE.SALESMAN))
 const isDualRole = computed(() => hasOwnerRole.value && hasSalesmanRole.value)
 const roleView = ref<RoleView>('OWNER')
 
@@ -182,11 +185,17 @@ async function loadSalesmanData(): Promise<void> {
     const ledger = ledgerRes.value
     commissionPending.value = sumMoney(
       ledger
-        .filter((item) => item.status === 'WAIT_REPAYMENT' || item.status === 'WAIT_AFTER_SALE')
+        .filter(
+          (item) =>
+            item.status === COMMISSION_LEDGER_STATUS.WAIT_REPAYMENT ||
+            item.status === COMMISSION_LEDGER_STATUS.WAIT_AFTER_SALE
+        )
         .map((item) => item.commissionAmount)
     )
     commissionCumulative.value = sumMoney(
-      ledger.filter((item) => item.entryType === 'EARN').map((item) => item.commissionAmount)
+      ledger
+        .filter((item) => item.entryType === COMMISSION_ENTRY_TYPE.EARN)
+        .map((item) => item.commissionAmount)
     )
   } else {
     commissionPending.value = null
@@ -389,7 +398,7 @@ async function confirmDeleteAccount(): Promise<void> {
     uni.showToast({ title: '账号已注销', icon: 'none' })
   } catch (err) {
     const apiErr = err as ApiError
-    if (apiErr?.status === 409 || apiErr?.code === 'COMMON_409_001') {
+    if (apiErr?.status === 409 || apiErr?.code === ERROR_CODE.COMMON_CONFLICT) {
       deleteError.value =
         apiErr.message || '存在未结清账单、在途订单、在途售后、负佣金或待审核提现，暂不可注销，请先处理完毕'
     } else {
@@ -851,8 +860,8 @@ function handleLogout(): void {
 }
 
 .role-segment__item.is-active {
-  background: $brand-600;
-  box-shadow: $shadow-brand;
+  background: $bg-surface;
+  box-shadow: $shadow-sm;
 }
 
 .role-segment__text {
@@ -862,7 +871,7 @@ function handleLogout(): void {
 }
 
 .role-segment__item.is-active .role-segment__text {
-  color: $gray-0;
+  color: $brand-600;
   font-weight: $fw-semibold;
 }
 

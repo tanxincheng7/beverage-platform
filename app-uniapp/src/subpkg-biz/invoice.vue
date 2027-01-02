@@ -10,6 +10,7 @@ import {
 } from '@/api/invoice'
 import type { InvoiceRequestVo, InvoiceTitleRequest, InvoiceTitleVo } from '@/types/invoice'
 import { useAuthStore } from '@/stores/auth'
+import { ERROR_CODE } from '@/constants/enums'
 import { INVOICE_STATUS, INVOICE_TITLE_TYPE, INVOICE_TYPE } from '@/constants/enums'
 import { statusLabel } from '@/utils/labels'
 import { ApiError } from '@/utils/request'
@@ -210,7 +211,7 @@ function handleDeleteTitle(title: InvoiceTitleVo): void {
           await load()
         } catch (e) {
           const apiErr = e as ApiError
-          if (apiErr?.code === 'INVOICE_409_001' || apiErr?.status === 409) {
+          if (apiErr?.code === ERROR_CODE.INVOICE_STATUS_INVALID || apiErr?.status === 409) {
             uni.showToast({ title: apiErr.message || '抬头被开票中申请引用，暂不可删除', icon: 'none', duration: 3000 })
           } else if (apiErr?.message) {
             uni.showToast({ title: apiErr.message, icon: 'none', duration: 3000 })

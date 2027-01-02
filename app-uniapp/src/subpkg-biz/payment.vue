@@ -10,6 +10,7 @@ import {
   OFFLINE_VERIFY_STATUS,
   ORDER_STATUS,
   PAY_CHANNEL,
+  SETTLEMENT_TYPE,
   UPLOAD_SCENE
 } from '@/constants/enums'
 import { availablePayChannels, isAppPlus, isH5, isMpWeixin, pickLocalImage, requestNativePayment } from '@/utils/platform'
@@ -37,14 +38,12 @@ const offlineOnlyTip = computed(() =>
   isH5() ? 'H5 预览仅支持线下对公转账回单上传，线上支付请在 App 或微信小程序内完成' : ''
 )
 
-const canPay = computed(
-  () => Boolean(order.value) && order.value!.status === ORDER_STATUS.WAIT_PAY
+const offlineWaitVerify = computed(
+  () => order.value?.offlineVerifyStatus === OFFLINE_VERIFY_STATUS.WAIT_VERIFY
 )
 
-const offlineWaitVerify = computed(
-  () =>
-    order.value?.payChannel === PAY_CHANNEL.OFFLINE_TRANSFER &&
-    order.value?.offlineVerifyStatus === OFFLINE_VERIFY_STATUS.WAIT_VERIFY
+const canPay = computed(
+  () => Boolean(order.value) && order.value!.status === ORDER_STATUS.WAIT_PAY && !offlineWaitVerify.value
 )
 
 interface ReceiptItem {
@@ -267,15 +266,19 @@ function goOrderDetail(): void {
         <view class="payment-order__meta">
           <text>{{ order.storeName || '当前门店' }}</text>
           <text>·</text>
-          <text>{{ order.settlementType === 'CREDIT' ? '月结赊销' : '现结' }}</text>
+          <text>{{ order.settlementType === SETTLEMENT_TYPE.CREDIT ? '月结赊销' : '现结' }}</text>
         </view>
       </view>
 
       <view v-if="!canPay" class="card payment-info">
-        <view class="payment-info__title">当前订单暂无需支付</view>
+        <view class="payment-info__title">
+          {{ offlineWaitVerify ? '对公回单待财务核销' : '当前订单暂无需支付' }}
+        </view>
         <view class="muted">
-          订单当前状态为「{{ statusLabel(order.status) }}」{{
-            offlineWaitVerify ? '，对公回单待财务核销。' : '。'
+          {{
+            offlineWaitVerify
+              ? '回单已提交，等待平台财务核销；核销期间暂不可重复提交回单或发起线上支付。若回单被驳回，可重新上传回单或选择线上支付。'
+              : `订单当前状态为「${statusLabel(order.status)}」。`
           }}
         </view>
         <view class="btn-primary payment-info__btn" @tap="goOrderDetail">
@@ -284,13 +287,6 @@ function goOrderDetail(): void {
       </view>
 
       <template v-else>
-        <view v-if="offlineWaitVerify" class="card payment-verify-note">
-          <view class="strong">对公转账回单待财务核销</view>
-          <view class="muted">
-            财务核销前订单保持待付款，请耐心等待；如回单被驳回，可在此重新上传回单。
-          </view>
-        </view>
-
         <!-- 线上支付（按端隔离） -->
         <view class="card payment-online">
           <view class="payment-section-title">线上支付</view>

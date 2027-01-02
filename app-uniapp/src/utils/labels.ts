@@ -25,7 +25,7 @@ const STATUS_LABELS: Record<string, string> = {
   REFUNDED: '已退款',
   // 门店认证 / 通用
   PENDING: '待审核',
-  APPROVED: '已通过',
+  APPROVED: '已认证',
   REJECTED: '已驳回',
   // 支付 / 对公 / 结算
   PAYING: '支付中',

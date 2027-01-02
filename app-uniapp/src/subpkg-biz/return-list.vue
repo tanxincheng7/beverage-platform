@@ -27,6 +27,16 @@ const loading = ref(true)
 const loadError = ref('')
 const list = ref<ReturnOrderVo[]>([])
 
+function returnStatusLabel(status: string): string {
+  if (status === RETURN_STATUS.PENDING) return '待审核'
+  if (status === RETURN_STATUS.APPROVED) return '已通过'
+  if (status === RETURN_STATUS.GOODS_RECEIVED) return '已收货'
+  if (status === RETURN_STATUS.COMPLETED) return '已完成'
+  if (status === RETURN_STATUS.REJECTED) return '已驳回'
+  if (status === RETURN_STATUS.CANCELLED) return '已撤回'
+  return statusLabel(status)
+}
+
 function typeLabel(type: string): string {
   if (type === RETURN_TYPE.RETURN_GOODS) return '整箱退货'
   if (type === RETURN_TYPE.DAMAGE_REFUND) return '破损仅退款'
@@ -116,12 +126,12 @@ function goOrders(): void {
       <view v-for="item in list" :key="String(item.id)" class="card return-card" @tap="goDetail(item)">
         <view class="return-card__head">
           <text class="return-card__no num ellipsis">售后单 {{ item.returnNo }}</text>
-          <StatusBadge :status="item.status" :label="statusLabel(item.status)" />
+          <StatusBadge :status="item.status" :label="returnStatusLabel(item.status)" />
         </view>
         <view class="return-card__meta">
           <text>{{ typeLabel(item.returnType) }}</text>
           <text>·</text>
-          <text>{{ statusLabel(item.status) }}</text>
+          <text>{{ returnStatusLabel(item.status) }}</text>
           <text v-if="item.wholeOrder">· 整单退货</text>
           <text v-if="item.giftRefundMode">· {{ giftModeLabel(item.giftRefundMode) }}</text>
         </view>

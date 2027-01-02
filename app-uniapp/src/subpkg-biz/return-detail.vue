@@ -4,7 +4,7 @@ import { onLoad, onShow } from '@dcloudio/uni-app'
 import { getStoreReturn, cancelStoreReturn, listStoreReturns } from '@/api/return'
 import type { ReturnOrderVo } from '@/types/return'
 import { useAuthStore } from '@/stores/auth'
-import { GIFT_REFUND_MODE, RETURN_STATUS, RETURN_TYPE } from '@/constants/enums'
+import { GIFT_REFUND_MODE, ORDER_ITEM_TYPE, RETURN_STATUS, RETURN_TYPE } from '@/constants/enums'
 import { compareMoney } from '@/utils/money'
 import { statusLabel } from '@/utils/labels'
 import { ApiError } from '@/utils/request'
@@ -18,6 +18,16 @@ const loadError = ref('')
 const detail = ref<ReturnOrderVo | null>(null)
 const acting = ref(false)
 const relatedList = ref<ReturnOrderVo[]>([])
+
+function returnStatusLabel(status: string): string {
+  if (status === RETURN_STATUS.PENDING) return '待审核'
+  if (status === RETURN_STATUS.APPROVED) return '已通过'
+  if (status === RETURN_STATUS.GOODS_RECEIVED) return '已收货'
+  if (status === RETURN_STATUS.COMPLETED) return '已完成'
+  if (status === RETURN_STATUS.REJECTED) return '已驳回'
+  if (status === RETURN_STATUS.CANCELLED) return '已撤回'
+  return statusLabel(status)
+}
 
 function typeLabel(type: string): string {
   if (type === RETURN_TYPE.RETURN_GOODS) return '整箱退货'
@@ -118,12 +128,12 @@ function goOrderDetail(): void {
       <view class="card return-hero">
         <view class="return-hero__head">
           <text class="return-hero__no num ellipsis">售后单 {{ detail.returnNo }}</text>
-          <StatusBadge :status="detail.status" :label="statusLabel(detail.status)" />
+          <StatusBadge :status="detail.status" :label="returnStatusLabel(detail.status)" />
         </view>
         <view class="return-hero__meta">
           <text>{{ typeLabel(detail.returnType) }}</text>
           <text>·</text>
-          <text>{{ statusLabel(detail.status) }}</text>
+          <text>{{ returnStatusLabel(detail.status) }}</text>
           <text v-if="detail.wholeOrder">· 整单全退</text>
         </view>
         <view class="return-hero__hint">
@@ -206,7 +216,7 @@ function goOrderDetail(): void {
         <view v-for="item in detail.items" :key="String(item.id)" class="return-item">
           <view class="return-item__main">
             <view class="return-item__name-row">
-              <text v-if="item.itemType === 'GIFT'" class="badge-gift">赠</text>
+              <text v-if="item.itemType === ORDER_ITEM_TYPE.GIFT" class="badge-gift">赠</text>
               <text class="return-item__name ellipsis">SKU {{ item.skuId }}</text>
             </view>
             <view class="return-item__sub">

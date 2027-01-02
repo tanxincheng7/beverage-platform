@@ -6,7 +6,7 @@ import { checkInVisit, listMyVisits, submitStoreCoordinate } from '@/api/sfa'
 import type { StoreDetailVo } from '@/types/auth'
 import type { VisitVo } from '@/types/sfa'
 import { useAuthStore } from '@/stores/auth'
-import { COORDINATE_SOURCE, SFA_CLIENT_TYPE } from '@/constants/enums'
+import { COORDINATE_SOURCE, ERROR_CODE, ROLE_CODE, SFA_CLIENT_TYPE, VISIT_STATUS } from '@/constants/enums'
 import { isH5, captureCameraImage, isAppPlus, requestGcj02Location, sfaClientType } from '@/utils/platform'
 import { statusLabel } from '@/utils/labels'
 import { ApiError } from '@/utils/request'
@@ -14,7 +14,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import PrivacyGate from '@/components/PrivacyGate.vue'
 
 const auth = useAuthStore()
-const isSalesman = computed(() => auth.roles.includes('SALESMAN'))
+const isSalesman = computed(() => auth.roles.includes(ROLE_CODE.SALESMAN))
 const h5 = isH5()
 const clientType = sfaClientType()
 
@@ -130,7 +130,7 @@ async function lookupStore(): Promise<void> {
     const apiErr = err as ApiError
     store.value = null
     storeLookupError.value =
-      apiErr?.status === 403 || apiErr?.code === 'AUTH_403_001'
+      apiErr?.status === 403 || apiErr?.code === ERROR_CODE.AUTH_NO_PERMISSION
         ? '未查询到名下归属门店（仅可操作本人名下门店）'
         : apiErr?.message || '查询门店失败'
   } finally {
@@ -275,7 +275,8 @@ async function submitCheckIn(): Promise<void> {
         lng: lng.value.trim(),
         lat: lat.value.trim(),
         coordinateSource: coordinateSource.value as 'GPS' | 'MANUAL',
-        clientType: clientType === SFA_CLIENT_TYPE.APP ? 'APP' : 'MP_WEIXIN',
+        clientType:
+          clientType === SFA_CLIENT_TYPE.APP ? SFA_CLIENT_TYPE.APP : SFA_CLIENT_TYPE.MP_WEIXIN,
         abnormalReason: abnormalReason.value.trim() || undefined,
         storeLng,
         storeLat,
@@ -336,7 +337,10 @@ function sourceLabel(source: string): string {
 }
 
 function visitStatusLabel(status: string): string {
-  if (status === 'NORMAL') return '正常打卡'
+  if (status === VISIT_STATUS.NORMAL) return '正常打卡'
+  if (status === VISIT_STATUS.PENDING_REVIEW) return '待审核'
+  if (status === VISIT_STATUS.APPROVED) return '已通过'
+  if (status === VISIT_STATUS.REJECTED) return '已驳回'
   return statusLabel(status)
 }
 

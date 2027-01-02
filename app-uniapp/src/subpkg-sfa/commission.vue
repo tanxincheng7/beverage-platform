@@ -4,6 +4,12 @@ import { onShow } from '@dcloudio/uni-app'
 import { getMyCommissionAccount, getMyTeam, listMyCommissionLedger, listMyWithdraws, createWithdraw } from '@/api/dist'
 import type { CommissionAccountVo, CommissionLedgerVo, TeamVo, WithdrawVo } from '@/types/dist'
 import { useAuthStore } from '@/stores/auth'
+import {
+  COMMISSION_ENTRY_TYPE,
+  COMMISSION_LEDGER_STATUS,
+  ROLE_CODE,
+  WITHDRAW_STATUS
+} from '@/constants/enums'
 import { addMoney, compareMoney, generateRequestNo, isPositiveMoney } from '@/utils/money'
 import { statusLabel } from '@/utils/labels'
 import { ApiError } from '@/utils/request'
@@ -11,7 +17,9 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import PrivacyGate from '@/components/PrivacyGate.vue'
 
 const auth = useAuthStore()
-const hasAccess = computed(() => auth.roles.includes('PROMOTER') || auth.roles.includes('SALESMAN'))
+const hasAccess = computed(() =>
+  auth.roles.includes(ROLE_CODE.PROMOTER) || auth.roles.includes(ROLE_CODE.SALESMAN)
+)
 
 const loading = ref(true)
 const loadError = ref('')
@@ -37,7 +45,11 @@ const canWithdrawBase = computed(() => {
 const pendingSettlement = computed(() => {
   let total = '0.00'
   ledger.value
-    .filter((item) => item.status === 'WAIT_REPAYMENT' || item.status === 'WAIT_AFTER_SALE')
+    .filter(
+      (item) =>
+        item.status === COMMISSION_LEDGER_STATUS.WAIT_REPAYMENT ||
+        item.status === COMMISSION_LEDGER_STATUS.WAIT_AFTER_SALE
+    )
     .forEach((item) => {
       if (compareMoney(item.commissionAmount, '0.00') !== null) {
         total = addMoney(total, item.commissionAmount)
@@ -47,33 +59,33 @@ const pendingSettlement = computed(() => {
 })
 
 function ledgerEntryLabel(entryType: string): string {
-  if (entryType === 'EARN') return '推广奖励入账'
-  if (entryType === 'REVERSAL') return '退货冲正追回'
-  if (entryType === 'PAYOUT') return '提现支出'
-  if (entryType === 'ADJUST') return '人工调整'
+  if (entryType === COMMISSION_ENTRY_TYPE.EARN) return '推广奖励入账'
+  if (entryType === COMMISSION_ENTRY_TYPE.REVERSAL) return '退货冲正追回'
+  if (entryType === COMMISSION_ENTRY_TYPE.PAYOUT) return '提现支出'
+  if (entryType === COMMISSION_ENTRY_TYPE.ADJUST) return '人工调整'
   return entryType
 }
 
 function ledgerStatusLabel(status: string): string {
-  if (status === 'WAIT_REPAYMENT') return '待还款结算'
-  if (status === 'WAIT_AFTER_SALE') return '售后期后结算'
+  if (status === COMMISSION_LEDGER_STATUS.WAIT_REPAYMENT) return '待还款结算'
+  if (status === COMMISSION_LEDGER_STATUS.WAIT_AFTER_SALE) return '售后期后结算'
   return statusLabel(status)
 }
 
 function withdrawStatusLabel(status: string): string {
-  if (status === 'PENDING_REVIEW') return '待审核'
-  if (status === 'APPROVED') return '已审核待打款'
-  if (status === 'PAID') return '已打款'
-  if (status === 'REJECTED') return '已驳回'
-  if (status === 'CANCELLED') return '已取消'
+  if (status === WITHDRAW_STATUS.PENDING_REVIEW) return '待审核'
+  if (status === WITHDRAW_STATUS.APPROVED) return '已审核待打款'
+  if (status === WITHDRAW_STATUS.PAID) return '已打款'
+  if (status === WITHDRAW_STATUS.REJECTED) return '已驳回'
+  if (status === WITHDRAW_STATUS.CANCELLED) return '已取消'
   return statusLabel(status)
 }
 
 function withdrawStatusClass(status: string): string {
-  if (status === 'PENDING_REVIEW') return 'badge-wait'
-  if (status === 'APPROVED') return 'badge-fulfill'
-  if (status === 'PAID') return 'badge-done'
-  if (status === 'REJECTED') return 'badge-scrap'
+  if (status === WITHDRAW_STATUS.PENDING_REVIEW) return 'badge-wait'
+  if (status === WITHDRAW_STATUS.APPROVED) return 'badge-fulfill'
+  if (status === WITHDRAW_STATUS.PAID) return 'badge-done'
+  if (status === WITHDRAW_STATUS.REJECTED) return 'badge-scrap'
   return 'badge-void'
 }
 

@@ -7,7 +7,7 @@ import type { StoreDetailVo } from '@/types/auth'
 import type { AssistedOrderVo } from '@/types/sfa'
 import type { DeliveryType, PayChannel } from '@/types/order'
 import { useAuthStore } from '@/stores/auth'
-import { DELIVERY_TYPE, SETTLEMENT_TYPE } from '@/constants/enums'
+import { DELIVERY_TYPE, ERROR_CODE, ROLE_CODE, SETTLEMENT_TYPE } from '@/constants/enums'
 import { availablePayChannels, defaultPayChannel } from '@/utils/platform'
 import { statusLabel } from '@/utils/labels'
 import { ApiError } from '@/utils/request'
@@ -16,7 +16,7 @@ import PrivacyGate from '@/components/PrivacyGate.vue'
 const auth = useAuthStore()
 const isMpWeixinTip =
   '微信小程序内可点击右上角“…”转发分享卡片给门店店主；其他端请复制分享信息发送给门店主账号。'
-const isSalesman = computed(() => auth.roles.includes('SALESMAN'))
+const isSalesman = computed(() => auth.roles.includes(ROLE_CODE.SALESMAN))
 
 const storeIdInput = ref('')
 const storeLookupLoading = ref(false)
@@ -95,7 +95,7 @@ async function lookupStore(): Promise<void> {
     const apiErr = err as ApiError
     store.value = null
     storeLookupError.value =
-      apiErr?.status === 403 || apiErr?.code === 'AUTH_403_001'
+      apiErr?.status === 403 || apiErr?.code === ERROR_CODE.AUTH_NO_PERMISSION
         ? '未查询到名下归属门店（仅可为本人的归属门店代下单）'
         : apiErr?.message || '查询门店失败'
   } finally {

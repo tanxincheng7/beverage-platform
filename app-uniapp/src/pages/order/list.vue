@@ -6,6 +6,7 @@ import type { OrderSummaryVo } from '@/types/order'
 import { useAuthStore } from '@/stores/auth'
 import {
   DELIVERY_TYPE,
+  ORDER_SOURCE,
   ORDER_STATUS,
   SETTLEMENT_TYPE
 } from '@/constants/enums'
@@ -39,8 +40,8 @@ const errorMessage = ref('')
 const hasMore = computed(() => orders.value.length < total.value)
 
 function sourceLabel(source: string): string {
-  if (source === 'ASSISTED') return '业务员代下单'
-  if (source === 'SELF') return '自助下单'
+  if (source === ORDER_SOURCE.ASSISTED) return '业务员代下单'
+  if (source === ORDER_SOURCE.SELF) return '自助下单'
   return source || '—'
 }
 

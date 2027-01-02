@@ -8,6 +8,8 @@ import { useCartStore } from '@/stores/cart'
 import {
   DELIVERY_TYPE,
   OFFLINE_VERIFY_STATUS,
+  ORDER_ITEM_TYPE,
+  ORDER_SOURCE,
   ORDER_STATUS,
   PAY_CHANNEL,
   SETTLEMENT_TYPE
@@ -29,7 +31,18 @@ const acting = ref(false)
 const order = ref<OrderDetailVo | null>(null)
 const shareTokenInput = ref('')
 
-const RETURN_ELIGIBLE = new Set(['PAID_WAIT_PICK', 'PICKING', 'SHIPPED', 'RECEIVED', 'COMPLETED'])
+const SHIPPED_STATUS = new Set<string>([
+  ORDER_STATUS.SHIPPED,
+  ORDER_STATUS.RECEIVED,
+  ORDER_STATUS.COMPLETED
+])
+const RETURN_ELIGIBLE = new Set<string>([
+  ORDER_STATUS.PAID_WAIT_PICK,
+  ORDER_STATUS.PICKING,
+  ORDER_STATUS.SHIPPED,
+  ORDER_STATUS.RECEIVED,
+  ORDER_STATUS.COMPLETED
+])
 
 const isOwner = () => auth.isOwner
 
@@ -41,7 +54,11 @@ function deliveryLabel(value: string): string {
 }
 
 function sourceLabel(value: string): string {
-  return value === 'ASSISTED' ? '业务员代下单' : value === 'SELF' ? '自助下单' : value
+  return value === ORDER_SOURCE.ASSISTED
+    ? '业务员代下单'
+    : value === ORDER_SOURCE.SELF
+      ? '自助下单'
+      : value
 }
 
 function payChannelLabel(value: string | null): string {
@@ -220,9 +237,17 @@ const canCancel = (o: OrderDetailVo): boolean => {
 const showWaitOwnerConfirm = (o: OrderDetailVo): boolean =>
   o.status === ORDER_STATUS.WAIT_OWNER_CONFIRM &&
   o.settlementType === SETTLEMENT_TYPE.CREDIT &&
-  o.source === 'ASSISTED'
+  o.source === ORDER_SOURCE.ASSISTED
 
-const showReturnEntry = (o: OrderDetailVo): boolean => RETURN_ELIGIBLE.has(o.status)
+const isCreditUnshipped = (o: OrderDetailVo): boolean =>
+  o.settlementType === SETTLEMENT_TYPE.CREDIT &&
+  (o.status === ORDER_STATUS.PAID_WAIT_PICK || o.status === ORDER_STATUS.PICKING)
+
+const showReturnEntry = (o: OrderDetailVo): boolean => {
+  if (isCreditUnshipped(o)) return false
+  if (o.settlementType === SETTLEMENT_TYPE.CREDIT) return SHIPPED_STATUS.has(o.status)
+  return RETURN_ELIGIBLE.has(o.status)
+}
 </script>
 
 <template>
@@ -299,15 +324,15 @@ const showReturnEntry = (o: OrderDetailVo): boolean => RETURN_ELIGIBLE.has(o.sta
           v-for="item in order.items"
           :key="String(item.id)"
           class="order-item"
-          :class="{ 'order-item--gift': item.itemType === 'GIFT' }"
+          :class="{ 'order-item--gift': item.itemType === ORDER_ITEM_TYPE.GIFT }"
         >
           <view class="order-item__main">
             <view class="order-item__name-row">
-              <text v-if="item.itemType === 'GIFT'" class="badge-gift order-item__gift">赠</text>
+              <text v-if="item.itemType === ORDER_ITEM_TYPE.GIFT" class="badge-gift order-item__gift">赠</text>
               <text class="order-item__name ellipsis">{{ item.skuName }}</text>
             </view>
             <view class="order-item__sub">
-              <text v-if="item.itemType === 'GIFT'">满赠赠品</text>
+              <text v-if="item.itemType === ORDER_ITEM_TYPE.GIFT">满赠赠品</text>
               <text v-else class="num">¥{{ item.unitPrice }}/箱</text>
               <text v-if="item.spec"> · {{ item.spec }}</text>
             </view>
@@ -450,6 +475,15 @@ const showReturnEntry = (o: OrderDetailVo): boolean => RETURN_ELIGIBLE.has(o.sta
           @tap="handleConfirmReceive"
         >
           <text>{{ acting ? '提交中…' : '确认收货' }}</text>
+        </view>
+        <view v-if="isCreditUnshipped(order)" class="order-action order-action--disabled">
+          <text>
+            {{
+              isOwner()
+                ? '赊销订单未出库，暂不可申请售后；可取消订单释放冻结额度，出库后再申请'
+                : '赊销订单未出库，暂不可申请售后；请通知店主取消订单释放冻结额度'
+            }}
+          </text>
         </view>
         <view v-if="showReturnEntry(order)" class="btn-ghost order-action" @tap="goReturnCreate">
           <text>申请售后（退货 / 破损仅退款）</text>
