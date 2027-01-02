@@ -34,6 +34,8 @@ public class SysUser {
 
     private String status;
 
+    private LocalDateTime deletedAt;
+
     private LocalDateTime lastLoginTime;
 
     private String remark;
@@ -127,6 +129,14 @@ public class SysUser {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public LocalDateTime getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(LocalDateTime deletedAt) {
+        this.deletedAt = deletedAt;
     }
 
     public LocalDateTime getLastLoginTime() {

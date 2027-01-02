@@ -49,6 +49,29 @@
 - 鉴权：登录即可（`SaInterceptor` 全局登录校验，未登录 `401 AUTH_401_001`）。
 - 响应 `data`（`MeVo`）：`{ "userId": 9001, "nickname": "...", "roles": ["SUPER_ADMIN", "ADMIN"] }`；`roles` 实时取自 `sys_user_role`/`sys_role`（与 Sa-Token `StpInterface.getRoleList` 一致）；管理后台用于登录后拉取当前用户角色并按角色过滤侧边栏菜单与路由守卫。
 
+### 1.2.2 `POST /api/v1/auth/delete-account`（账号自助注销，Sprint 3 移动端支持）
+- 鉴权：登录即可（只能注销当前登录账号本身，请求体不接受任何 userId/targetUserId 字段，防误删/越权删他人）。
+- 请求体：`{ "confirmText": "DELETE" }`（必填且必须精确等于 `DELETE`（去首尾空白后），否则 `400 COMMON_400_001`）。
+- 前置阻断（任一命中返回 `409 COMMON_409_001`，账号不变、登录态保持）：
+  1. 当前用户为任一启用门店成员 `OWNER`（`biz_store_member.member_role=OWNER AND status=ENABLED`、`biz_store.deleted=0 AND status='ACTIVE'`），且该门店存在未结清赊销账单（`biz_credit_bill.status IN ('WAIT_REPAYMENT','PART_PAID')` 且未删除）；
+  2. 上述门店存在未完结订单（`biz_order.status IN ('WAIT_PAY','WAIT_OWNER_CONFIRM','PAID_WAIT_PICK','PICKING','SHIPPED','REFUNDING')`）；
+  3. 上述门店存在在途售后单（`biz_return_order.status IN ('PENDING','APPROVED','GOODS_RECEIVED')`）；
+  4. 当前用户 `biz_commission_account.available_balance < 0`（负数待追偿）；
+  5. 当前用户存在 `PENDING_REVIEW` 提现申请（`biz_commission_withdraw`）。
+- 单事务注销（V12 新增 `sys_user.deleted_at` 列，V1~V11 未改动）：
+  - `sys_user`：`status='DELETED'`、`deleted_at=NOW()`、`phone` 匿名化为 `DEL` + `Long.toString(id, 36).toUpperCase()`（最长 16 ≤ `VARCHAR(20)`，释放手机号唯一键）、`password_hash=''`、`wechat_unionid/wechat_openid_mp/wechat_openid_app=NULL`；
+  - `biz_store_member`：该用户所有 `ENABLED` 成员关系置 `DISABLED`（不物理删除）；
+  - 历史订单、订单明细、授信/佣金/预存账本、售后单等业务数据一律保留不删除；
+  - 数据库事务提交后调用 `StpUtil.logout(userId)` 使该账号所有旧 token 立即失效（旧 token 后续请求返回 `401 AUTH_401_001`）；注销后原手机号无法再登录。
+- 响应 `data`：空（`ApiResult<Void>`）。
+
+### 1.2.3 `POST /api/v1/auth/login/wechat`（微信一键登录占位，fail-closed，Sprint 3 移动端支持）
+- 鉴权：免登录（已从 Sa-Token 登录拦截排除）。
+- 请求体：`{ "clientType": "MINI|APP", "code": "...", "bindPhone": "..." }`；`clientType` 仅允许 `MINI` / `APP`（否则 `400 COMMON_400_001`），`code` 必填 ≤128，`bindPhone` 可选 ≤20。
+- 配置：`wechat.auth.enabled`（环境变量 `WECHAT_AUTH_ENABLED`，默认 `false`）。
+  - 未启用（默认）→ `400 COMMON_400_003`，message「微信一键登录暂未开通，请使用手机号登录」；
+  - 即使配置为 `true`，在未接入企业 AppID/Secret 与真实 `code2session` 交换前仍保持 fail-closed（`400 COMMON_400_003`），**绝不伪造 openid/unionid、绝不签发 token**；不硬编码任何真实 Secret。
+
 ### 1.3 门店成员注解（供各业务模块 Controller 使用）
 - `@RequireStoreMember`：要求当前请求存在可用门店上下文（启用成员关系），否则抛 `AUTH_403_003`。
 - `@RequireStoreOwner`：在 `@RequireStoreMember` 基础上要求 `memberRole = OWNER`，否则抛 `AUTH_403_002`。

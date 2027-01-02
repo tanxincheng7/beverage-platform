@@ -9,13 +9,16 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.beverage.platform.auth.dto.DeleteAccountRequest;
 import com.beverage.platform.auth.dto.LoginRequest;
 import com.beverage.platform.auth.dto.LoginVo;
 import com.beverage.platform.auth.dto.MeVo;
 import com.beverage.platform.auth.dto.SmokeVo;
 import com.beverage.platform.auth.dto.SwitchStoreRequest;
+import com.beverage.platform.auth.dto.WechatLoginRequest;
 import com.beverage.platform.auth.facade.StoreAuthFacade;
 import com.beverage.platform.auth.service.AuthService;
+import com.beverage.platform.auth.service.WechatAuthService;
 import com.beverage.platform.common.api.ApiResult;
 import com.beverage.platform.common.context.StoreContext;
 
@@ -33,10 +36,13 @@ public class AuthController {
 
     private final AuthService authService;
     private final StoreAuthFacade storeAuthFacade;
+    private final WechatAuthService wechatAuthService;
 
-    public AuthController(AuthService authService, StoreAuthFacade storeAuthFacade) {
+    public AuthController(AuthService authService, StoreAuthFacade storeAuthFacade,
+                          WechatAuthService wechatAuthService) {
         this.authService = authService;
         this.storeAuthFacade = storeAuthFacade;
+        this.wechatAuthService = wechatAuthService;
     }
 
     @Operation(summary = "手机号+密码登录（Sa-Token 会话写 Redis）")
@@ -45,10 +51,26 @@ public class AuthController {
         return ApiResult.ok(authService.login(request));
     }
 
+    @Operation(summary = "微信一键登录（占位 fail-closed；wechat.auth.enabled 默认 false）")
+    @PostMapping("/login/wechat")
+    public ApiResult<LoginVo> loginByWechat(@Valid @RequestBody WechatLoginRequest request) {
+        return ApiResult.ok(wechatAuthService.login(request));
+    }
+
     @Operation(summary = "登出（销毁 Redis 会话）")
     @PostMapping("/logout")
     public ApiResult<Void> logout() {
         authService.logout();
+        return ApiResult.ok();
+    }
+
+    @Operation(summary = "账号自助注销（需 confirmText=DELETE；单事务匿名化并踢出登录态）")
+    @PostMapping("/delete-account")
+    public ApiResult<Void> deleteAccount(@Valid @RequestBody DeleteAccountRequest request) {
+        long userId = StpUtil.getLoginIdAsLong();
+        authService.deleteAccount(userId, request.confirmText());
+        // 数据库事务已提交后再注销 Sa-Token 登录态，避免事务回滚时误踢会话
+        StpUtil.logout(userId);
         return ApiResult.ok();
     }
 

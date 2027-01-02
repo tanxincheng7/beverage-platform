@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.beverage.platform.common.context.StoreContext;
+import com.beverage.platform.common.enums.CategoryStatus;
 import com.beverage.platform.common.enums.ProductStatus;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
@@ -21,11 +22,13 @@ import com.beverage.platform.common.policy.WholesalePricePolicy;
 import com.beverage.platform.common.spi.StoreContextProvider;
 import com.beverage.platform.common.spi.StoreProfileInfo;
 import com.beverage.platform.common.spi.StoreProfileProvider;
+import com.beverage.platform.product.dto.CategoryVo;
 import com.beverage.platform.product.dto.LadderPriceVo;
 import com.beverage.platform.product.dto.QuoteRequest;
 import com.beverage.platform.product.dto.QuoteResultVo;
 import com.beverage.platform.product.dto.StoreSkuDetailVo;
 import com.beverage.platform.product.dto.StoreSkuVo;
+import com.beverage.platform.product.entity.Category;
 import com.beverage.platform.product.entity.ProductSku;
 import com.beverage.platform.product.entity.ProductSpu;
 import com.beverage.platform.product.entity.SkuAreaRule;
@@ -38,6 +41,7 @@ import com.beverage.platform.product.facade.ProductPricingFacade;
 import com.beverage.platform.product.facade.PromoGiftFacade;
 import com.beverage.platform.product.facade.PromoItem;
 import com.beverage.platform.product.facade.PurchaseItem;
+import com.beverage.platform.product.mapper.CategoryMapper;
 import com.beverage.platform.product.mapper.ProductSkuMapper;
 import com.beverage.platform.product.mapper.ProductSpuMapper;
 import com.beverage.platform.product.mapper.SkuLadderPriceMapper;
@@ -58,6 +62,7 @@ public class StoreProductService {
     private final SkuLadderPriceMapper ladderPriceMapper;
     private final ProductPricingFacade pricingFacade;
     private final PromoGiftFacade promoGiftFacade;
+    private final CategoryMapper categoryMapper;
 
     public StoreProductService(StoreContextProvider storeContextProvider,
                                StoreProfileProvider storeProfileProvider,
@@ -67,7 +72,8 @@ public class StoreProductService {
                                SkuStorePriceMapper storePriceMapper,
                                SkuLadderPriceMapper ladderPriceMapper,
                                ProductPricingFacade pricingFacade,
-                               PromoGiftFacade promoGiftFacade) {
+                               PromoGiftFacade promoGiftFacade,
+                               CategoryMapper categoryMapper) {
         this.storeContextProvider = storeContextProvider;
         this.storeProfileProvider = storeProfileProvider;
         this.areaRuleEvaluator = areaRuleEvaluator;
@@ -77,6 +83,20 @@ public class StoreProductService {
         this.ladderPriceMapper = ladderPriceMapper;
         this.pricingFacade = pricingFacade;
         this.promoGiftFacade = promoGiftFacade;
+        this.categoryMapper = categoryMapper;
+    }
+
+    /** 门店端启用分类列表（仅 status=ENABLED，按 sort ASC, id ASC；给移动端分类页展示真实分类名） */
+    public List<CategoryVo> listStoreCategories() {
+        StoreContext ctx = storeContextProvider.currentStoreContext();
+        requireProfile(ctx.currentStoreId());
+        return categoryMapper.selectList(new LambdaQueryWrapper<Category>()
+                        .eq(Category::getStatus, CategoryStatus.ENABLED.name())
+                        .orderByAsc(Category::getSort)
+                        .orderByAsc(Category::getId))
+                .stream()
+                .map(CategoryVo::from)
+                .toList();
     }
 
     public List<StoreSkuVo> listStoreProducts(Long categoryId, String keyword) {

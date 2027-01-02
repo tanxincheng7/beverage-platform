@@ -140,6 +140,24 @@ public class OrderQueryService {
         throw new BizException(CommonErrorCode.BAD_REQUEST, field + " 不合法");
     }
 
+    /** 门店端订单分页列表（补充分页能力；严格按当前门店过滤，防跨店 IDOR） */
+    public PageResultVo<OrderSummaryVo> pageStoreOrders(Long storeId, String status, Integer page, Integer size) {
+        String statusValue = parseEnum(OrderStatus.values(), status, "status");
+        int p = PageUtils.normalizePage(page);
+        int s = PageUtils.normalizeSize(size);
+        LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<Order>()
+                .eq(Order::getStoreId, storeId);
+        if (statusValue != null) {
+            wrapper.eq(Order::getStatus, statusValue);
+        }
+        Long total = orderMapper.selectCount(wrapper);
+        List<Order> rows = orderMapper.selectList(wrapper
+                .orderByDesc(Order::getId)
+                .last("LIMIT " + PageUtils.offset(p, s) + "," + s));
+        return new PageResultVo<>(rows.stream().map(OrderSummaryVo::from).toList(),
+                total == null ? 0 : total, p, s);
+    }
+
     /** 门店端订单列表（按当前门店过滤，防 IDOR） */
     public List<OrderSummaryVo> listStoreOrders(Long storeId, String status) {
         LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<Order>()

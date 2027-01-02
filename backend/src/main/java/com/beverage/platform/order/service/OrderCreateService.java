@@ -8,10 +8,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.beverage.platform.common.constant.BusinessConstants;
 import com.beverage.platform.common.context.StoreContext;
@@ -24,9 +26,14 @@ import com.beverage.platform.common.enums.PaymentChannel;
 import com.beverage.platform.common.enums.RoleCode;
 import com.beverage.platform.common.enums.SettlementType;
 import com.beverage.platform.common.enums.StoreAuthStatus;
+import com.beverage.platform.common.enums.StoreMemberRole;
+import com.beverage.platform.common.exception.AuthErrorCode;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
+import com.beverage.platform.common.spi.CreditFreezeResult;
+import com.beverage.platform.common.spi.CreditOrderSpi;
 import com.beverage.platform.common.spi.StoreContextProvider;
+import com.beverage.platform.common.spi.StoreLastOrderUpdater;
 import com.beverage.platform.common.spi.StoreOwnershipProvider;
 import com.beverage.platform.common.spi.StoreProfileInfo;
 import com.beverage.platform.common.spi.StoreProfileProvider;
@@ -34,6 +41,8 @@ import com.beverage.platform.customer.facade.StoreSnapshotFacade;
 import com.beverage.platform.customer.facade.StoreSnapshotInfo;
 import com.beverage.platform.order.dto.AssistedOrderCreateRequest;
 import com.beverage.platform.order.dto.AssistedOrderVo;
+import com.beverage.platform.order.dto.FreightPreviewRequest;
+import com.beverage.platform.order.dto.FreightPreviewVo;
 import com.beverage.platform.order.dto.OrderCreateRequest;
 import com.beverage.platform.order.dto.OrderDetailVo;
 import com.beverage.platform.order.entity.Order;
@@ -77,6 +86,8 @@ public class OrderCreateService {
     private final OrderItemMapper orderItemMapper;
     private final OrderQueryService orderQueryService;
     private final JdbcTemplate jdbcTemplate;
+    private final StoreLastOrderUpdater storeLastOrderUpdater;
+    private final ObjectProvider<CreditOrderSpi> creditSpiProvider;
 
     public OrderCreateService(StoreContextProvider storeContextProvider,
                               StoreProfileProvider storeProfileProvider,
@@ -91,7 +102,9 @@ public class OrderCreateService {
                               OrderMapper orderMapper,
                               OrderItemMapper orderItemMapper,
                               OrderQueryService orderQueryService,
-                              JdbcTemplate jdbcTemplate) {
+                              JdbcTemplate jdbcTemplate,
+                              StoreLastOrderUpdater storeLastOrderUpdater,
+                              ObjectProvider<CreditOrderSpi> creditSpiProvider) {
         this.storeContextProvider = storeContextProvider;
         this.storeProfileProvider = storeProfileProvider;
         this.storeSnapshotFacade = storeSnapshotFacade;
@@ -106,6 +119,8 @@ public class OrderCreateService {
         this.orderItemMapper = orderItemMapper;
         this.orderQueryService = orderQueryService;
         this.jdbcTemplate = jdbcTemplate;
+        this.storeLastOrderUpdater = storeLastOrderUpdater;
+        this.creditSpiProvider = creditSpiProvider;
     }
 
     private record CreateParams(
@@ -117,17 +132,127 @@ public class OrderCreateService {
 
     @Transactional
     public OrderDetailVo createSelfOrder(OrderCreateRequest req) {
+        return doCreateSelfOrder(req, null);
+    }
+
+    @Transactional
+    public OrderDetailVo createSelfOrder(OrderCreateRequest req, String clientIp) {
+        return doCreateSelfOrder(req, clientIp);
+    }
+
+    private OrderDetailVo doCreateSelfOrder(OrderCreateRequest req, String clientIp) {
         StoreContext ctx = storeContextProvider.currentStoreContext();
         if (!StoreAuthStatus.APPROVED.name().equals(ctx.storeAuthStatus())) {
             throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
         }
+        SettlementType settlement = parseSettlementType(req.settlementType());
         DeliveryType deliveryType = parseDeliveryType(req.deliveryType());
+        if (settlement == SettlementType.CREDIT) {
+            return createSelfCreditOrder(req, ctx, deliveryType, clientIp);
+        }
+        if (req.payChannel() == null || req.payChannel().isBlank()) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "payChannel 不能为空");
+        }
         PaymentChannel payChannel = parsePayChannel(req.payChannel());
         CreateParams params = new CreateParams(OrderSource.SELF.name(), ctx.currentStoreId(), ctx.userId(), null,
                 SettlementType.CASH.name(), payChannel.name(), deliveryType, req.items(), req.freightTemplateId(),
                 req.expectedPayableAmount(), req.receiverName(), req.receiverPhone(), req.receiverAddress(),
                 req.remark(), OrderStatus.WAIT_PAY.name(), null);
         return createOrder(params);
+    }
+
+    /**
+     * 门店 OWNER 自助赊销下单：仅 OWNER 可用；复用 CreditOrderSpi.freezeForConfirm 二次校验授信状态并原子冻结；
+     * 订单直接以 PAID_WAIT_PICK 落库（不经 WAIT_PAY），随后回写授信账户/冻结金额/已付金额/支付时间与确认人/IP。
+     * 任一步失败（授信冻结失败、额度不足、逾期锁定等）抛异常触发整事务回滚，刚锁定的库存与订单全部撤销。
+     */
+    private OrderDetailVo createSelfCreditOrder(OrderCreateRequest req, StoreContext ctx, DeliveryType deliveryType,
+                                               String clientIp) {
+        if (!StoreMemberRole.OWNER.name().equals(ctx.memberRole())) {
+            throw new BizException(AuthErrorCode.OWNER_ONLY);
+        }
+        CreditOrderSpi creditSpi = creditSpiProvider.getIfAvailable();
+        if (creditSpi == null) {
+            throw new BizException(CommonErrorCode.UNSUPPORTED_OPERATION);
+        }
+        CreateParams params = new CreateParams(OrderSource.SELF.name(), ctx.currentStoreId(), ctx.userId(), null,
+                SettlementType.CREDIT.name(), SettlementType.CREDIT.name(), deliveryType, req.items(),
+                req.freightTemplateId(), req.expectedPayableAmount(), req.receiverName(), req.receiverPhone(),
+                req.receiverAddress(), req.remark(), OrderStatus.PAID_WAIT_PICK.name(), null);
+        OrderDetailVo created = createOrder(params);
+        CreditFreezeResult freeze = creditSpi.freezeForConfirm(created.id(), ctx.currentStoreId(),
+                created.totalAmount(), ctx.userId());
+        if (freeze == null || freeze.frozenAmount() == null || freeze.creditAccountId() == null) {
+            throw new BizException(CommonErrorCode.INTERNAL_ERROR, "授信冻结返回为空");
+        }
+        BigDecimal frozen = freeze.frozenAmount().setScale(2, RoundingMode.HALF_UP);
+        LocalDateTime now = LocalDateTime.now();
+        String ip = clientIp == null ? null : (clientIp.length() > 45 ? clientIp.substring(0, 45) : clientIp);
+        int affected = orderMapper.update(null, new LambdaUpdateWrapper<Order>()
+                .eq(Order::getId, created.id())
+                .eq(Order::getStatus, OrderStatus.PAID_WAIT_PICK.name())
+                .isNull(Order::getCreditAccountId)
+                .set(Order::getCreditAccountId, freeze.creditAccountId())
+                .set(Order::getCreditFrozenAmount, frozen)
+                .set(Order::getPaidAmount, created.totalAmount())
+                .set(Order::getPayTime, now)
+                .set(Order::getOwnerConfirmUserId, ctx.userId())
+                .set(Order::getOwnerConfirmTime, now)
+                .set(Order::getOwnerConfirmIp, ip)
+                .set(Order::getUpdateBy, ctx.userId())
+                .setSql("version = version + 1"));
+        if (affected != 1) {
+            throw new BizException(OrderErrorCode.STATUS_INVALID);
+        }
+        storeLastOrderUpdater.updateLastOrderAt(ctx.currentStoreId(), now);
+        return orderQueryService.detailById(created.id());
+    }
+
+    /** 门店端运费试算预览：后端重算商品金额 + FreightFacade 按门店省市/配送方式计算；STORE_PICKUP 固定 0.00 */
+    public FreightPreviewVo previewFreight(FreightPreviewRequest req) {
+        StoreContext ctx = storeContextProvider.currentStoreContext();
+        if (!StoreAuthStatus.APPROVED.name().equals(ctx.storeAuthStatus())) {
+            throw new BizException(ProductErrorCode.WHOLESALE_PRICE_HIDDEN);
+        }
+        if (req == null || req.items() == null || req.items().isEmpty()) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "items 不能为空");
+        }
+        DeliveryType deliveryType = parseDeliveryType(req.deliveryType());
+        StoreProfileInfo profile = storeProfileProvider.getStoreProfile(ctx.currentStoreId());
+        if (profile == null) {
+            throw new BizException(CommonErrorCode.NOT_FOUND, "门店不存在");
+        }
+        List<PurchaseItem> merged = OrderItemSupport.mergePurchaseItems(req.items());
+        pricingFacade.validatePurchaseRules(ctx.currentStoreId(), merged);
+        List<PriceQuoteSnapshot> priced = pricingFacade.calculatePrices(ctx.currentStoreId(), merged);
+        BigDecimal goodsAmount = priced.stream()
+                .map(PriceQuoteSnapshot::lineAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
+        BigDecimal freightAmount;
+        if (deliveryType == DeliveryType.STORE_PICKUP) {
+            // FreightFacade 对 STORE_PICKUP 固定返回 0.00（不依赖模板是否存在）
+            freightAmount = OrderItemSupport.scale(freightFacade.calculateFreight(req.freightTemplateId(),
+                    profile.provinceCode(), profile.cityCode(), goodsAmount, deliveryType));
+        } else if (req.freightTemplateId() == null) {
+            freightAmount = OrderItemSupport.zero();
+        } else {
+            freightAmount = OrderItemSupport.scale(freightFacade.calculateFreight(req.freightTemplateId(),
+                    profile.provinceCode(), profile.cityCode(), goodsAmount, deliveryType));
+        }
+        BigDecimal totalAmount = goodsAmount.add(freightAmount).setScale(2, RoundingMode.HALF_UP);
+        return new FreightPreviewVo(goodsAmount, freightAmount, totalAmount, deliveryType.name());
+    }
+
+    private SettlementType parseSettlementType(String value) {
+        if (value == null || value.isBlank()) {
+            return SettlementType.CASH;
+        }
+        try {
+            return SettlementType.valueOf(value.trim());
+        } catch (RuntimeException e) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "settlementType 仅支持 CASH / CREDIT");
+        }
     }
 
     @Transactional

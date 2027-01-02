@@ -9,7 +9,10 @@ import java.net.URLEncoder;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -110,6 +113,59 @@ class AdminFilePreviewIntegrationTest extends CustomerIntegrationTestSupport {
         // 合法 key 但对象不存在 → 404
         HttpResponse<byte[]> missingResp = rawGet(encodeKey("store/9170/missing.jpg"), adminToken);
         assertEquals(404, missingResp.statusCode());
+    }
+
+    @Test
+    void enforcesPrefixRoleMatrixForPreview() throws Exception {
+        long[][] users = {
+                {9173L, 0}, {9174L, 1}, {9175L, 2}, {9176L, 3}, {9177L, 4}, {9178L, 5}
+        };
+        String[] roleCodes = {"SUPER_ADMIN", "ADMIN", "FINANCE", "WAREHOUSE", "SALES_MANAGER", "STORE_OWNER"};
+        Map<String, String> tokens = new LinkedHashMap<>();
+        for (long[] user : users) {
+            long id = user[0];
+            String role = roleCodes[(int) user[1]];
+            String phone = "13900009" + String.format("%03d", id % 1000);
+            createUser(id, phone, "矩阵-" + role, null, role);
+            tokens.put(role, loginAndGetToken(phone));
+        }
+
+        byte[] jpg = new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1};
+        byte[] pdf = new byte[] {'%', 'P', 'D', 'F'};
+        String invoiceKey = "invoice/9701/matrix.pdf";
+        String paymentKey = "payment/9701/matrix.jpg";
+        String visitKey = "sfa/visits/9160/9301/2027-01-02/matrix/watermarked.jpg";
+        String storeKey = "store/9701/matrix.jpg";
+        String returnKey = "return/9701/matrix.jpg";
+        String deliveryKey = "delivery/9701/matrix.jpg";
+        upload(invoiceKey, "application/pdf", pdf);
+        upload(paymentKey, "image/jpeg", jpg);
+        upload(visitKey, "image/jpeg", jpg);
+        upload(storeKey, "image/jpeg", jpg);
+        upload(returnKey, "image/jpeg", jpg);
+        upload(deliveryKey, "image/jpeg", jpg);
+
+        Map<String, Set<String>> requiredRoles = Map.of(
+                invoiceKey, Set.of("SUPER_ADMIN", "ADMIN", "FINANCE"),
+                paymentKey, Set.of("SUPER_ADMIN", "ADMIN", "FINANCE"),
+                visitKey, Set.of("SUPER_ADMIN", "ADMIN", "SALES_MANAGER"),
+                storeKey, Set.of("SUPER_ADMIN", "ADMIN", "SALES_MANAGER", "FINANCE"),
+                returnKey, Set.of("SUPER_ADMIN", "ADMIN", "WAREHOUSE", "FINANCE"),
+                deliveryKey, Set.of("SUPER_ADMIN", "ADMIN", "WAREHOUSE", "FINANCE"));
+
+        for (Map.Entry<String, Set<String>> entry : requiredRoles.entrySet()) {
+            for (Map.Entry<String, String> tokenEntry : tokens.entrySet()) {
+                String role = tokenEntry.getKey();
+                HttpResponse<byte[]> resp = rawGet(encodeKey(entry.getKey()), tokenEntry.getValue());
+                int expected = entry.getValue().contains(role) ? 200 : 403;
+                assertEquals(expected, resp.statusCode(),
+                        "角色 " + role + " 访问 " + entry.getKey() + " 应返回 " + expected + "，实际 "
+                                + resp.statusCode() + " body=" + new String(resp.body(), StandardCharsets.UTF_8));
+                if (expected == 403) {
+                    assertTrue(new String(resp.body(), StandardCharsets.UTF_8).contains("AUTH_403_001"));
+                }
+            }
+        }
     }
 
     @Test
