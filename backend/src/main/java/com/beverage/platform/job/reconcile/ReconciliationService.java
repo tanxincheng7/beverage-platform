@@ -70,11 +70,27 @@ public class ReconciliationService {
              WHERE a.available_balance <> ROUND(COALESCE(l.net_amount, 0.00) - a.frozen_withdraw_amount, 2)
             """;
 
-    /** 5a) 处于 MANUAL_REFUND 的未完结退款单（线下人工退款需财务跟进） */
+    /**
+     * 5a) 处于 MANUAL_REFUND 的资金悬挂：
+     *   1) 未完结的 MANUAL_REFUND 退款单（防御性口径）；
+     *   2) 对公已核销订单的售后已就绪（破损 APPROVED / 退货 GOODS_RECEIVED）但尚未由财务线下结算（refund_type IS NULL），
+     *      实际走后台 offline-settle 的 PREPAY / MANUAL_REFUND 完结，属于待人工线下退款场景。
+     */
     private static final String SQL_MANUAL_REFUND = """
-            SELECT COUNT(*) FROM biz_refund_record
-             WHERE refund_type = 'MANUAL_REFUND'
-               AND status NOT IN ('SUCCESS', 'CLOSED')
+            SELECT (
+                (SELECT COUNT(*) FROM biz_refund_record
+                  WHERE refund_type = 'MANUAL_REFUND'
+                    AND status NOT IN ('SUCCESS', 'CLOSED'))
+                +
+                (SELECT COUNT(*) FROM biz_return_order r
+                   JOIN biz_order o ON o.id = r.order_id
+                  WHERE r.deleted = 0 AND o.deleted = 0
+                    AND o.pay_channel = 'OFFLINE_TRANSFER'
+                    AND o.offline_verify_status = 'VERIFIED'
+                    AND r.refund_type IS NULL
+                    AND ((r.return_type = 'RETURN_GOODS' AND r.status = 'GOODS_RECEIVED')
+                         OR (r.return_type = 'DAMAGE_REFUND' AND r.status = 'APPROVED')))
+            ) AS cnt
             """;
 
     /** 5b) 超过 24 小时仍未完结的 REFUNDING 订单 */

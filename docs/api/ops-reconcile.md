@@ -11,7 +11,7 @@
 3. `stockConservationAnomalies`：`biz_warehouse_stock` 中 `available_qty <> physical_qty - locked_qty` 或 `physical_qty/locked_qty/available_qty/scrap_qty` 任一为负的行数。
 4. `commissionAccountConsistencyAnomalies`：`available_balance <> 已解锁 EARN 及关联 REVERSAL 净额 + ADJUST + PAYOUT - frozen_withdraw_amount` 的账户数（未解锁 WAIT_* EARN 及其冲销不入账；已解锁口径为 EARN 状态 `AVAILABLE/WITHDRAWN/LOCKED_CLAWBACK`，与 dist 实际记账一致）。
 5. 异常悬挂监控：
-   - `manualRefundPendingCount`：`biz_refund_record` 中 `refund_type='MANUAL_REFUND'` 且状态非 `SUCCESS/CLOSED` 的数量；
+   - `manualRefundPendingCount`：待人工线下退款悬挂合计 = `biz_refund_record` 中 `refund_type='MANUAL_REFUND'` 且状态非 `SUCCESS/CLOSED` 的数量 + 对公已核销订单存在已就绪未结算售后单（`RETURN_GOODS=GOODS_RECEIVED` / `DAMAGE_REFUND=APPROVED` 且 `refund_type IS NULL`）的数量（等待后台 `offline-settle` 以 `PREPAY`/`MANUAL_REFUND` 完结）；
    - `refundingOver24hCount`：`biz_order` 中 `status='REFUNDING'` 且 `update_time < NOW()-INTERVAL 24 HOUR` 的数量；
    - `lateRefundRetryExhaustedCount`：`biz_refund_record` 中幂等键以 `refund:late-pay:` 开头、`status='FAILED'` 且 `retry_count >= 5` 的数量。
 

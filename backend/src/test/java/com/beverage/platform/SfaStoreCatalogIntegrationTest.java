@@ -126,6 +126,7 @@ class SfaStoreCatalogIntegrationTest extends SfaInvoiceExportTestSupport {
 
         assertEquals(401, get("/api/v1/sfa/stores", null).statusCode());
         assertEquals(400, get("/api/v1/sfa/stores?page=0", s1Token).statusCode());
+        assertEquals(400, get("/api/v1/sfa/stores?page=2147483647&size=2", s1Token).statusCode());
         assertEquals(400, get("/api/v1/sfa/stores?size=101", s1Token).statusCode());
     }
 

@@ -44,14 +44,18 @@ public class SfaStoreService {
     public PageResultVo<SfaStoreVo> listStores(Long salesmanIdFilter, String keyword, Integer pageRaw, Integer sizeRaw) {
         int page = pageRaw == null ? 1 : pageRaw;
         int size = sizeRaw == null ? DEFAULT_PAGE_SIZE : sizeRaw;
-        if (page < 1) {
-            throw new BizException(CommonErrorCode.BAD_REQUEST, "page 必须大于等于 1");
+        if (page < 1 || page > 1_000_000) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "page 必须在 1~1000000 之间");
         }
         if (size < 1 || size > MAX_PAGE_SIZE) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "size 必须在 1~100 之间");
         }
         long total = storeSfaFacade.countStores(salesmanIdFilter, keyword);
-        int offset = (page - 1) * size;
+        long offsetLong = (long) (page - 1) * size;
+        if (offsetLong > Integer.MAX_VALUE) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "page 超出范围");
+        }
+        int offset = (int) offsetLong;
         List<SfaStoreVo> records = storeSfaFacade.listStores(salesmanIdFilter, keyword, offset, size).stream()
                 .map(SfaStoreVo::from)
                 .toList();
