@@ -1,10 +1,12 @@
 import { get, post } from '@/utils/request'
-import type { Id } from '@/types/api'
+import type { Id, PageResultVo } from '@/types/api'
 import type {
   CreditAccountVo,
   CreditBillDetailVo,
   CreditBillVo,
+  CreditLedgerVo,
   CreditRepaymentVo,
+  PrepayLedgerVo,
   RepaymentAllocationItem
 } from '@/types/credit'
 
@@ -74,4 +76,23 @@ export function approveCreditRepayment(
 
 export function rejectCreditRepayment(id: Id, reason: string): Promise<CreditRepaymentVo> {
   return post<CreditRepaymentVo>(`${BASE}/repayments/${pid(id)}/reject`, { reason })
+}
+
+export interface LedgerQuery {
+  storeId?: Id
+  bizType?: string
+  startTime?: string
+  endTime?: string
+  page?: number
+  size?: number
+}
+
+/** GET /api/v1/admin/credit/ledgers 后台授信流水分页（只读） */
+export function listAdminCreditLedgers(query: LedgerQuery = {}): Promise<PageResultVo<CreditLedgerVo>> {
+  return get<PageResultVo<CreditLedgerVo>>(`${BASE}/ledgers`, compact({ ...query }))
+}
+
+/** GET /api/v1/admin/credit/prepay-ledgers 后台预存款流水分页（只读） */
+export function listAdminPrepayLedgers(query: LedgerQuery = {}): Promise<PageResultVo<PrepayLedgerVo>> {
+  return get<PageResultVo<PrepayLedgerVo>>(`${BASE}/prepay-ledgers`, compact({ ...query }))
 }

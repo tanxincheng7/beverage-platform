@@ -146,6 +146,13 @@ PayRefundQueryResult queryRefund(String outRefundNo, String outTradeNo); // 查�
 
 鉴权：`@SaCheckRole(value = {"SUPER_ADMIN","FINANCE"}, mode = SaMode.OR)`；其他角色（`ADMIN`/`WAREHOUSE`/`STORE_OWNER` 等）→ `403 AUTH_403_001`。操作人取 `StpUtil.getLoginIdAsLong()`。
 
+### 5.0 `GET /api/v1/admin/payments/offline` — 对公转账回单分页列表（只读）
+
+- 角色：`SUPER_ADMIN` / `FINANCE`（其他角色 403 `AUTH_403_001`；未登录 401 `AUTH_401_001`）。
+- 查询参数（均可选）：`offlineVerifyStatus`（`OfflineVerifyStatus`，**缺省 `WAIT_VERIFY` 待核销**；非法值 400 `COMMON_400_001`）、`orderNo`（模糊匹配）、`payNo`（模糊匹配 `payment_no`）、`page`（默认 1 且 ≥1）、`size`（默认 20 且 1~100）。
+- 仅返回 `channel=OFFLINE_TRANSFER` 的支付单，按 `id DESC` 排序；响应 `PageResultVo<PaymentRecordVo>`：`{ records, total, page, size }`，每条含 `id, paymentNo, orderId, orderNo, storeId, channel, bizType, amount, status, offlineVerifyStatus, receiptUrls, payerAccountName, payerAccountNoMask, paidOfflineTime, bankRemark, verifyBy, verifyTime, verifyRemark, createTime` 等（`receiptUrls` 为回单对象 key/URL 数组，业务图片需经 `GET /api/v1/admin/files/preview?key=` 安全预览）。
+- 严格只读，不修改任何支付/订单状态。
+
 ### 5.1 `POST /api/v1/admin/payments/{id}/offline-approve`
 - 请求体：`{ "remark": "已核对银行入账" }`（`remark` 可选 ≤255，写入 `verify_remark`）。
 - 仅 `channel=OFFLINE_TRANSFER`（否则 `422 PAY_422_001`）；不存在 `404 PAY_404_001`。

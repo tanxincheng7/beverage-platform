@@ -81,7 +81,8 @@ export const layoutChildren: RouteRecordRaw[] = [
       icon: 'Tickets',
       group: '仓储与订单',
       groupOrder: 4,
-      roles: [ROLE.SUPER_ADMIN, ROLE.ADMIN, ROLE.WAREHOUSE]
+      // FINANCE 仅可查看订单分页列表；详情/履约/打印按钮在前端按角色隐藏，后端接口同样校验角色
+      roles: [ROLE.SUPER_ADMIN, ROLE.ADMIN, ROLE.WAREHOUSE, ROLE.FINANCE]
     }
   },
   {

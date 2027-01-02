@@ -14,6 +14,7 @@ import type { InvoiceRequestVo } from '@/types/invoice'
 import { confirmAction } from '@/utils/confirm'
 import { idText, isValidId, money, text, toPayloadId } from '@/utils/format'
 import StatusBadge from '@/components/StatusBadge.vue'
+import SecureFileLink from '@/components/SecureFileLink.vue'
 
 const loading = ref(false)
 const rows = ref<InvoiceRequestVo[]>([])
@@ -325,7 +326,18 @@ onMounted(() => {
               <div><dt>关联订单 ID</dt><dd>{{ detail.orderIds.join('，') || '—' }}</dd></div>
               <div><dt>蓝字发票号</dt><dd>{{ text(detail.invoiceNo) }}</dd></div>
               <div><dt>红字发票号</dt><dd>{{ text(detail.redInvoiceNo) }}</dd></div>
-              <div><dt>发票 PDF 对象 key（后端暂无下载接口）</dt><dd>{{ text(detail.invoicePdfUrl) }}</dd></div>
+              <div>
+                <dt>电子发票 PDF</dt>
+                <dd>
+                  <SecureFileLink
+                    v-if="detail.invoicePdfUrl"
+                    :source="detail.invoicePdfUrl"
+                    title="电子发票 PDF"
+                    label="查看 / 下载发票 PDF"
+                  />
+                  <span v-else class="muted">—</span>
+                </dd>
+              </div>
               <div><dt>处理人 / 时间</dt><dd>{{ idText(detail.handleBy) }} / {{ text(detail.handleTime) }}</dd></div>
               <div><dt>驳回 / 红冲审计</dt><dd>{{ text(detail.rejectReason) }}</dd></div>
               <div><dt>申请备注</dt><dd>{{ text(detail.remark) }}</dd></div>

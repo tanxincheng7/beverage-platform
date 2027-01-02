@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import {
@@ -7,6 +7,8 @@ import {
   approveCreditRepayment,
   freezeCreditAccount,
   getCreditBill,
+  listAdminCreditLedgers,
+  listAdminPrepayLedgers,
   listCreditAccounts,
   listCreditBills,
   listCreditRepayments,
@@ -14,9 +16,17 @@ import {
   rejectCreditRepayment,
   unfreezeCreditAccount
 } from '@/api/credit'
-import type { CreditAccountVo, CreditBillDetailVo, CreditBillVo, CreditRepaymentVo } from '@/types/credit'
+import type {
+  CreditAccountVo,
+  CreditBillDetailVo,
+  CreditBillVo,
+  CreditLedgerVo,
+  CreditRepaymentVo,
+  PrepayLedgerVo
+} from '@/types/credit'
 import { idText, isValidId, isValidMoney, money, text, toPayloadId } from '@/utils/format'
 import StatusBadge from '@/components/StatusBadge.vue'
+import SecureImage from '@/components/SecureImage.vue'
 
 const activeTab = ref<'accounts' | 'bills' | 'repayments' | 'ledger'>('accounts')
 
@@ -291,12 +301,120 @@ async function submitReject(): Promise<void> {
   }
 }
 
+// ==================== 授信 / 预存款流水 ====================
+const ledgerMode = ref<'credit' | 'prepay'>('credit')
+const ledgerLoading = ref(false)
+const creditLedgers = ref<CreditLedgerVo[]>([])
+const prepayLedgers = ref<PrepayLedgerVo[]>([])
+const ledgerTotal = ref(0)
+const ledgerPage = ref(1)
+const ledgerSize = ref(10)
+const ledgerFilters = reactive({ storeId: '', bizType: '' })
+const ledgerDateRange = ref<[string, string] | null>(null)
+
+const CREDIT_BIZ_TYPE_LABELS: Record<string, string> = {
+  CREDIT_FREEZE: '下单冻结额度',
+  CREDIT_UNFREEZE: '释放冻结额度',
+  CREDIT_SHIP_DEDUCT: '出库扣减（转欠款）',
+  CREDIT_REPAY: '还款',
+  CREDIT_RETURN_OFFSET: '退货冲抵',
+  CREDIT_BILL_REPAY: '账单还款核销',
+  CREDIT_ADJUST: '额度调整'
+}
+const PREPAY_BIZ_TYPE_LABELS: Record<string, string> = {
+  RECHARGE: '入账',
+  REFUND_OUT: '退款出账',
+  OFFLINE_VERIFY_REFUND: '对公核销退款',
+  REPAY_DEDUCT: '还款扣减',
+  ADJUST: '人工调整'
+}
+
+const ledgerBizTypeOptions = computed(() => {
+  const map = ledgerMode.value === 'credit' ? CREDIT_BIZ_TYPE_LABELS : PREPAY_BIZ_TYPE_LABELS
+  return Object.entries(map).map(([value, label]) => ({ value, label: `${label} ${value}` }))
+})
+
+function creditBizLabel(value: string | null): string {
+  if (!value) return '—'
+  return CREDIT_BIZ_TYPE_LABELS[value] ?? value
+}
+
+function prepayBizLabel(value: string | null): string {
+  if (!value) return '—'
+  return PREPAY_BIZ_TYPE_LABELS[value] ?? value
+}
+
+function amountClass(amount: string | null): string {
+  return amount && amount.startsWith('-') ? 'amount-up' : 'amount-strong'
+}
+
+async function fetchLedger(): Promise<void> {
+  ledgerLoading.value = true
+  try {
+    const query = {
+      storeId:
+        ledgerFilters.storeId.trim() && isValidId(ledgerFilters.storeId)
+          ? toPayloadId(ledgerFilters.storeId)
+          : undefined,
+      bizType: ledgerFilters.bizType || undefined,
+      startTime: ledgerDateRange.value?.[0] || undefined,
+      endTime: ledgerDateRange.value?.[1] || undefined,
+      page: ledgerPage.value,
+      size: ledgerSize.value
+    }
+    if (ledgerMode.value === 'credit') {
+      const result = await listAdminCreditLedgers(query)
+      creditLedgers.value = result.records
+      ledgerTotal.value = result.total
+    } else {
+      const result = await listAdminPrepayLedgers(query)
+      prepayLedgers.value = result.records
+      ledgerTotal.value = result.total
+    }
+  } catch {
+    // 请求层已统一提示
+  } finally {
+    ledgerLoading.value = false
+  }
+}
+
+function handleLedgerModeChange(): void {
+  ledgerFilters.bizType = ''
+  ledgerPage.value = 1
+  void fetchLedger()
+}
+
+function handleLedgerSearch(): void {
+  ledgerPage.value = 1
+  void fetchLedger()
+}
+
+function handleLedgerReset(): void {
+  ledgerFilters.storeId = ''
+  ledgerFilters.bizType = ''
+  ledgerDateRange.value = null
+  ledgerPage.value = 1
+  void fetchLedger()
+}
+
+function handleLedgerPageChange(next: number): void {
+  ledgerPage.value = next
+  void fetchLedger()
+}
+
+function handleLedgerSizeChange(next: number): void {
+  ledgerSize.value = next
+  ledgerPage.value = 1
+  void fetchLedger()
+}
+
 const submitting = ref(false)
 
 function handleTabChange(): void {
   if (activeTab.value === 'accounts') void fetchAccounts()
   else if (activeTab.value === 'bills') void fetchBills()
   else if (activeTab.value === 'repayments') void fetchRepayments()
+  else if (activeTab.value === 'ledger') void fetchLedger()
 }
 
 onMounted(() => {
@@ -472,16 +590,15 @@ async function refreshCurrent(): Promise<void> {
           </el-table-column>
           <el-table-column label="回单" min-width="130">
             <template #default="{ row }">
-              <el-image
-                v-if="row.receiptUrls && row.receiptUrls.length > 0"
-                :src="row.receiptUrls[0]"
-                :preview-src-list="row.receiptUrls"
-                fit="cover"
-                class="receipt-thumb"
-                preview-teleported
-              >
-                <template #error><span class="muted">回单加载失败</span></template>
-              </el-image>
+              <div v-if="row.receiptUrls && row.receiptUrls.length > 0" class="receipt-row">
+                <SecureImage
+                  v-for="(url, idx) in row.receiptUrls"
+                  :key="idx"
+                  :src="url"
+                  :alt="`回单 ${idx}`"
+                  class="receipt-thumb"
+                />
+              </div>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
@@ -499,12 +616,144 @@ async function refreshCurrent(): Promise<void> {
       </el-tab-pane>
 
       <el-tab-pane label="授信 / 预存款流水" name="ledger">
-        <el-alert
-          type="info"
-          :closable="false"
-          show-icon
-          title="流水查询接口当前仅由门店端提供（GET /api/v1/store/credit/ledger 与 /prepay/ledger，需门店成员上下文）；后台管理端暂无全量授信/预存款流水查询接口，本页不做伪造数据展示，待后端补充后台流水接口后接入。"
-        />
+        <div class="filter-bar">
+          <div class="filter-item">
+            <span class="filter-item__label">流水类型</span>
+            <el-radio-group v-model="ledgerMode" @change="handleLedgerModeChange">
+              <el-radio-button value="credit">授信流水</el-radio-button>
+              <el-radio-button value="prepay">预存款流水</el-radio-button>
+            </el-radio-group>
+          </div>
+          <div class="filter-item">
+            <span class="filter-item__label">门店 ID</span>
+            <el-input v-model="ledgerFilters.storeId" clearable placeholder="纯数字门店 ID" style="width: 140px" @keyup.enter="handleLedgerSearch" />
+          </div>
+          <div class="filter-item">
+            <span class="filter-item__label">业务类型</span>
+            <el-select v-model="ledgerFilters.bizType" clearable filterable placeholder="全部" style="width: 210px">
+              <el-option v-for="opt in ledgerBizTypeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+            </el-select>
+          </div>
+          <div class="filter-item">
+            <span class="filter-item__label">变动时间</span>
+            <el-date-picker
+              v-model="ledgerDateRange"
+              type="datetimerange"
+              range-separator="至"
+              start-placeholder="开始时间"
+              end-placeholder="结束时间"
+              value-format="YYYY-MM-DD HH:mm:ss"
+              style="width: 360px"
+            />
+          </div>
+          <div class="filter-item">
+            <el-button type="primary" @click="handleLedgerSearch">查询</el-button>
+            <el-button @click="handleLedgerReset">重置</el-button>
+          </div>
+        </div>
+
+        <el-table
+          v-if="ledgerMode === 'credit'"
+          v-loading="ledgerLoading"
+          :data="creditLedgers"
+          border
+          stripe
+          row-key="id"
+          empty-text="暂无授信流水"
+        >
+          <el-table-column label="流水 ID / 门店" min-width="180">
+            <template #default="{ row }">
+              <div class="strong num">{{ idText(row.id) }}</div>
+              <div class="muted">门店 {{ idText(row.storeId) }} · 账户 {{ idText(row.accountId) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="业务类型" min-width="150">
+            <template #default="{ row }">
+              <div>{{ creditBizLabel(row.bizType) }}</div>
+              <div class="muted">{{ row.bizType }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="变动金额" width="120" align="right" class-name="col-money">
+            <template #default="{ row }">
+              <span :class="amountClass(row.changeAmount)">{{ money(row.changeAmount) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="变动后 已用 / 冻结 / 可用" min-width="230" align="right" class-name="col-money">
+            <template #default="{ row }">
+              <div class="num">{{ money(row.usedAmountAfter) }} / {{ money(row.frozenAmountAfter) }} / {{ money(row.availableAmountAfter) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="关联单号 / 业务 ID" min-width="170">
+            <template #default="{ row }">
+              <div>{{ text(row.bizNo) }}</div>
+              <div class="muted">订单 {{ idText(row.orderId) }} · 账单 {{ idText(row.billId) }} · 还款 {{ idText(row.repaymentId) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作人 / 备注" min-width="160">
+            <template #default="{ row }">
+              <div class="muted">操作人 {{ idText(row.operatorId) }}</div>
+              <div>{{ text(row.remark) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="createTime" label="变动时间" width="170" />
+        </el-table>
+
+        <el-table
+          v-else
+          v-loading="ledgerLoading"
+          :data="prepayLedgers"
+          border
+          stripe
+          row-key="id"
+          empty-text="暂无预存款流水"
+        >
+          <el-table-column label="流水 ID / 门店" min-width="180">
+            <template #default="{ row }">
+              <div class="strong num">{{ idText(row.id) }}</div>
+              <div class="muted">门店 {{ idText(row.storeId) }} · 账户 {{ idText(row.accountId) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="业务类型" min-width="150">
+            <template #default="{ row }">
+              <div>{{ prepayBizLabel(row.bizType) }}</div>
+              <div class="muted">{{ row.bizType }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="变动金额" width="120" align="right" class-name="col-money">
+            <template #default="{ row }">
+              <span :class="amountClass(row.changeAmount)">{{ money(row.changeAmount) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="变动后余额" width="130" align="right" class-name="col-money">
+            <template #default="{ row }"><span class="amount-strong">{{ money(row.balanceAfter) }}</span></template>
+          </el-table-column>
+          <el-table-column label="关联单号 / 业务 ID" min-width="170">
+            <template #default="{ row }">
+              <div>{{ text(row.bizNo) }}</div>
+              <div class="muted">业务 ID {{ idText(row.bizId) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作人 / 备注" min-width="160">
+            <template #default="{ row }">
+              <div class="muted">操作人 {{ idText(row.operatorId) }}</div>
+              <div>{{ text(row.remark) }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="createTime" label="变动时间" width="170" />
+        </el-table>
+
+        <div class="pagination-bar">
+          <el-pagination
+            :current-page="ledgerPage"
+            :page-size="ledgerSize"
+            :total="ledgerTotal"
+            :page-sizes="[10, 20, 50]"
+            layout="total, sizes, prev, pager, next"
+            background
+            @current-change="handleLedgerPageChange"
+            @size-change="handleLedgerSizeChange"
+          />
+        </div>
       </el-tab-pane>
     </el-tabs>
 
@@ -669,11 +918,18 @@ async function refreshCurrent(): Promise<void> {
   margin-left: 4px;
 }
 
+.receipt-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .receipt-thumb {
   width: 72px;
   height: 44px;
   border-radius: var(--r-xs);
   border: 1px solid var(--border-subtle);
+  background: var(--gray-50);
 }
 
 .alloc-row {

@@ -20,6 +20,7 @@ import { confirmAction } from '@/utils/confirm'
 import { idText, isValidId, money, text, toPayloadId } from '@/utils/format'
 import { RETURN_STATUS_OPTIONS } from '@/utils/status'
 import StatusBadge from '@/components/StatusBadge.vue'
+import SecureImage from '@/components/SecureImage.vue'
 
 const auth = useAuthStore()
 const activeTab = ref<'returns' | 'debts'>('returns')
@@ -40,6 +41,15 @@ const REFUND_TYPE_LABELS: Record<string, string> = {
   PREPAY: '退预存',
   MANUAL_REFUND: '线下退款',
   CREDIT_RELEASE: '授信释放'
+}
+const GIFT_REFUND_MODE_LABELS: Record<string, string> = {
+  RETURN_GIFT: '退回赠品',
+  DEDUCT_REFUND: '扣减退款'
+}
+
+function giftRefundModeLabel(mode: string | null): string {
+  if (!mode) return '—'
+  return GIFT_REFUND_MODE_LABELS[mode] ?? mode
 }
 
 async function fetchReturns(): Promise<void> {
@@ -490,7 +500,7 @@ onMounted(() => {
               <div><dt>订单 / 门店</dt><dd>{{ idText(detail.orderId) }} / {{ idText(detail.storeId) }}</dd></div>
               <div><dt>申请人</dt><dd>{{ idText(detail.userId) }}</dd></div>
               <div><dt>原因 / 描述</dt><dd>{{ text(detail.reason) }} / {{ text(detail.description) }}</dd></div>
-              <div><dt>赠品处理方式</dt><dd>{{ text(detail.giftRefundMode) }}</dd></div>
+              <div><dt>赠品处理方式</dt><dd>{{ giftRefundModeLabel(detail.giftRefundMode) }}</dd></div>
               <div><dt>主品应退 / 运费退</dt><dd class="num">{{ money(detail.goodsRefundAmount) }} / {{ money(detail.freightRefundAmount) }}</dd></div>
               <div><dt>赠品扣减</dt><dd class="num">{{ money(detail.giftDeductAmount) }}</dd></div>
               <div><dt>实退金额</dt><dd class="num">{{ money(detail.actualRefundAmount) }}</dd></div>
@@ -507,18 +517,13 @@ onMounted(() => {
           <div v-if="detail.evidenceImages && detail.evidenceImages.length > 0" class="section-card">
             <h4 class="section-card__title">凭证照片</h4>
             <div class="evidence-row">
-              <el-image
+              <SecureImage
                 v-for="(url, idx) in detail.evidenceImages"
                 :key="idx"
                 :src="url"
-                :preview-src-list="detail.evidenceImages"
-                :initial-index="idx"
-                fit="cover"
+                :alt="`售后凭证 ${idx}`"
                 class="evidence-img"
-                preview-teleported
-              >
-                <template #error><div class="img-error">图片加载失败</div></template>
-              </el-image>
+              />
             </div>
           </div>
 

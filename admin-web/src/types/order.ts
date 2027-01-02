@@ -97,6 +97,47 @@ export interface OrderSummaryVo {
   createTime: string | null
 }
 
+/** GET /api/v1/admin/orders 分页列表项（收货手机号已脱敏） */
+export interface AdminOrderSummaryVo {
+  id: Id
+  orderNo: string
+  source: string
+  proxyOrder: boolean
+  status: string
+  settlementType: string
+  deliveryType: string
+  payChannel: string | null
+  offlineVerifyStatus: string | null
+  storeId: Id
+  storeName: string | null
+  warehouseId: Id | null
+  salesmanId: Id | null
+  receiverName: string | null
+  receiverPhoneMasked: string | null
+  goodsAmount: string
+  freightAmount: string
+  totalAmount: string
+  paidAmount: string
+  refundedAmount: string
+  giftRefAmount: string
+  lockExpireTime: string | null
+  shippedTime: string | null
+  createTime: string | null
+}
+
+export interface AdminOrderListQuery {
+  orderNo?: string
+  storeId?: Id
+  status?: string
+  deliveryType?: string
+  settlementType?: string
+  isProxyOrder?: boolean
+  startTime?: string
+  endTime?: string
+  page?: number
+  size?: number
+}
+
 export interface ShipPayload {
   logisticsNo?: string
   driverName?: string
@@ -135,4 +176,5 @@ export interface DeliverySlipVo {
   logisticsNo: string | null
   remark: string | null
   shippedAt: string | null
+  createTime: string | null
 }

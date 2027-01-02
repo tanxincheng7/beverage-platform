@@ -171,6 +171,12 @@
 - 行为：目标用户须存在且 `status = ENABLED` 且具备 `SALESMAN` 角色（否则 `STORE_404_002`）；门店须存在（`STORE_404_001`）且仍在公海（`salesman_id IS NOT NULL` → `STORE_409_004`）；同样校验目标业务员 `sales_region_code` 覆盖门店省市（不覆盖 → `STORE_409_002`）；CAS 更新与审计同 §4.1（`claimType = "ASSIGN"`）。
 - 响应 `data`：`StoreDetailVo`。
 
+### 4.2.1 `GET /api/v1/admin/customers/salesmen`（业务员下拉目录，只读）
+
+- 角色：`SUPER_ADMIN` / `ADMIN` / `SALES_MANAGER`（其他角色 403 `AUTH_403_001`）。
+- 口径：`sys_user` 中 `status='ENABLED' AND deleted=0` 且具备启用角色 `SALESMAN`（`sys_user_role` join `sys_role.code='SALESMAN' AND status=1 AND deleted=0`）的用户；V1~V11 不存在 `sys_user.is_salesman` 列，业务员身份以角色表为准（与分配归属校验口径一致），区域取 `sys_user.sales_region_code`。
+- 响应 `data`：`List<SalesmanOptionVo>` = `[{ "userId": 9110, "nickname": "张三", "salesRegionCode": "330000,330100", "phoneMasked": "138****5678" }]`，按 `userId ASC`，手机号脱敏，不返回明文手机号。
+
 ### 4.3 `CustomerPublicSeaService#reclaimExpiredStores(LocalDateTime now)`（供 `job` 模块定时调用，本任务不暴露 HTTP）
 - 规则：读取 `sys_config.customer_public_sea_days`（缺省 90）→ `cutoff = now.minusDays(days)`；
 - 候选条件（**仅 V1 既有列**）：`deleted = 0 AND salesman_id IS NOT NULL AND ((last_order_at IS NOT NULL AND last_order_at < cutoff) OR (last_order_at IS NULL AND bind_time IS NOT NULL AND bind_time < cutoff))`；

@@ -44,6 +44,14 @@ export interface StoreListQuery {
   salesmanId?: Id
 }
 
+/** GET /api/v1/admin/customers/salesmen 业务员下拉选项（手机号脱敏） */
+export interface SalesmanOptionVo {
+  userId: Id
+  nickname: string | null
+  salesRegionCode: string | null
+  phoneMasked: string | null
+}
+
 /** POST /api/v1/admin/customers/stores/{storeId}/audit */
 export interface StoreAuditPayload {
   decision: 'APPROVED' | 'REJECTED'

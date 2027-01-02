@@ -15,3 +15,11 @@ export type Id = string | number
 export interface BatchDeleteVo {
   deleted: number
 }
+
+/** 后端标准分页响应：PageResultVo<T>（records 当前页，total 总记录数，page 从 1 开始） */
+export interface PageResultVo<T> {
+  records: T[]
+  total: number
+  page: number
+  size: number
+}

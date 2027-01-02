@@ -3,17 +3,45 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
-import { assignSalesman, auditStore, getAdminStore, handoverStores, listAdminStores } from '@/api/customers'
-import type { HandoverMode, HandoverPayload, StoreDetailVo } from '@/types/customer'
+import { assignSalesman, auditStore, getAdminStore, handoverStores, listAdminStores, listSalesmen } from '@/api/customers'
+import type { HandoverMode, HandoverPayload, SalesmanOptionVo, StoreDetailVo } from '@/types/customer'
 import { useAuthStore } from '@/stores/auth'
 import { ROLE } from '@/types/auth'
 import { cityLabel, CITIES, PROVINCES, provinceLabel } from '@/utils/regions'
 import { idText, isValidId, splitIds, text, toPayloadId } from '@/utils/format'
+import SecureImage from '@/components/SecureImage.vue'
 
 const auth = useAuthStore()
 
 const loading = ref(false)
 const stores = ref<StoreDetailVo[]>([])
+const salesmen = ref<SalesmanOptionVo[]>([])
+
+async function loadSalesmen(): Promise<void> {
+  try {
+    salesmen.value = await listSalesmen()
+  } catch {
+    // 请求层已统一提示
+  }
+}
+
+function salesmanOptionLabel(item: SalesmanOptionVo): string {
+  const name = item.nickname || `业务员 ${item.userId}`
+  const phone = item.phoneMasked ? ` ${item.phoneMasked}` : ''
+  const region = item.salesRegionCode ? ` · 区域 ${item.salesRegionCode}` : ' · 区域 未配置'
+  return `${name}${phone}${region}`
+}
+
+function salesmanLabel(id: unknown): string {
+  if (id === null || id === undefined || id === '') {
+    return '—'
+  }
+  const found = salesmen.value.find((item) => String(item.userId) === String(id))
+  if (!found) {
+    return `用户 ${String(id)}`
+  }
+  return `${found.nickname || '未命名'}（${found.phoneMasked ?? '—'}）`
+}
 
 const filters = reactive({
   authStatus: '',
@@ -216,7 +244,7 @@ const assignTarget = ref<StoreDetailVo | null>(null)
 const assignForm = reactive({ salesmanId: '' })
 const assignRules: FormRules = {
   salesmanId: [
-    { required: true, message: '请填写归属业务员用户 ID', trigger: 'blur' },
+    { required: true, message: '请选择归属业务员', trigger: 'change' },
     {
       validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
         if (!value || isValidId(value)) {
@@ -225,7 +253,7 @@ const assignRules: FormRules = {
           callback(new Error('业务员 ID 必须为纯数字'))
         }
       },
-      trigger: 'blur'
+      trigger: 'change'
     }
   ]
 }
@@ -277,23 +305,23 @@ const handoverForm = reactive<{
 
 const handoverRules: FormRules = {
   fromSalesmanId: [
-    { required: true, message: '请填写原业务员用户 ID', trigger: 'blur' },
+    { required: true, message: '请选择原业务员', trigger: 'change' },
     {
       validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
         if (!value || isValidId(value)) callback()
         else callback(new Error('原业务员 ID 必须为纯数字'))
       },
-      trigger: 'blur'
+      trigger: 'change'
     }
   ],
   toSalesmanId: [
-    { required: true, message: '请填写接收业务员用户 ID', trigger: 'blur' },
+    { required: true, message: '请选择接收业务员', trigger: 'change' },
     {
       validator: (_rule: unknown, value: string, callback: (error?: Error) => void) => {
         if (!value || isValidId(value)) callback()
         else callback(new Error('接收业务员 ID 必须为纯数字'))
       },
-      trigger: 'blur'
+      trigger: 'change'
     }
   ]
 }
@@ -360,6 +388,7 @@ const canHandover = computed(() => auth.hasRole([ROLE.SUPER_ADMIN, ROLE.SALES_MA
 
 onMounted(() => {
   void fetchStores()
+  void loadSalesmen()
 })
 </script>
 
@@ -389,7 +418,20 @@ onMounted(() => {
         <el-select v-model="filters.cityCode" placeholder="城市（先选省份）" clearable filterable :disabled="!filters.provinceCode">
           <el-option v-for="c in cityOptions" :key="c.code" :label="c.name" :value="c.code" />
         </el-select>
-        <el-input v-model="filters.salesmanId" placeholder="业务员用户 ID" clearable maxlength="32" @keyup.enter="fetchStores" />
+        <el-select
+          v-model="filters.salesmanId"
+          filterable
+          clearable
+          placeholder="归属业务员（可搜索）"
+          style="width: 250px"
+        >
+          <el-option
+            v-for="s in salesmen"
+            :key="String(s.userId)"
+            :label="salesmanOptionLabel(s)"
+            :value="String(s.userId)"
+          />
+        </el-select>
         <el-input v-model="filters.keyword" placeholder="门店名称 / 编号" clearable maxlength="64" @keyup.enter="fetchStores">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -425,7 +467,7 @@ onMounted(() => {
         <el-table-column label="归属业务员" width="140" align="center">
           <template #default="{ row }">
             <el-tag v-if="row.salesmanId === null || row.salesmanId === undefined" type="info" size="small">公海</el-tag>
-            <span v-else>{{ idText(row.salesmanId) }}</span>
+            <span v-else>{{ salesmanLabel(row.salesmanId) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="营业状态" width="100" align="center">
@@ -498,7 +540,7 @@ onMounted(() => {
               {{ detailStore.wholesalePriceVisible ? '是' : '否' }}
             </el-descriptions-item>
             <el-descriptions-item label="归属业务员">
-              {{ detailStore.salesmanId === null || detailStore.salesmanId === undefined ? '公海' : idText(detailStore.salesmanId) }}
+              {{ detailStore.salesmanId === null || detailStore.salesmanId === undefined ? '公海' : salesmanLabel(detailStore.salesmanId) }}
             </el-descriptions-item>
             <el-descriptions-item label="备注" :span="2">{{ text(detailStore.remark) }}</el-descriptions-item>
           </el-descriptions>
@@ -507,30 +549,22 @@ onMounted(() => {
           <div class="image-row">
             <div class="image-box">
               <div class="muted">门头照</div>
-              <el-image
+              <SecureImage
                 v-if="detailStore.storefrontUrl"
                 :src="detailStore.storefrontUrl"
-                :preview-src-list="[detailStore.storefrontUrl]"
-                fit="cover"
+                :alt="`${detailStore.storeName} 门头照`"
                 class="preview-img"
-                preview-teleported
-              >
-                <template #error><div class="img-error">图片加载失败</div></template>
-              </el-image>
+              />
               <div v-else class="img-empty">未上传门头照</div>
             </div>
             <div class="image-box">
               <div class="muted">营业执照</div>
-              <el-image
+              <SecureImage
                 v-if="detailStore.licenseUrl"
                 :src="detailStore.licenseUrl"
-                :preview-src-list="[detailStore.licenseUrl]"
-                fit="cover"
+                :alt="`${detailStore.storeName} 营业执照`"
                 class="preview-img"
-                preview-teleported
-              >
-                <template #error><div class="img-error">图片加载失败</div></template>
-              </el-image>
+              />
               <div v-else class="img-empty">未上传营业执照</div>
             </div>
           </div>
@@ -542,7 +576,7 @@ onMounted(() => {
               认证审核：{{ authLabel(detailStore.authStatus) }}<span v-if="detailStore.authRemark">（{{ detailStore.authRemark }}）</span>
             </el-timeline-item>
             <el-timeline-item v-if="detailStore.bindTime" :timestamp="detailStore.bindTime" type="warning">
-              归属业务员绑定：{{ idText(detailStore.salesmanId) }}
+              归属业务员绑定：{{ salesmanLabel(detailStore.salesmanId) }}
             </el-timeline-item>
             <el-timeline-item v-if="detailStore.lastOrderAt" :timestamp="detailStore.lastOrderAt">最近一次下单</el-timeline-item>
           </el-timeline>
@@ -575,8 +609,24 @@ onMounted(() => {
       <el-alert v-if="assignTarget" :title="`门店：${assignTarget.storeName}（${provinceLabel(assignTarget.provinceCode)} / ${cityLabel(assignTarget.provinceCode, assignTarget.cityCode)}）`" type="info" :closable="false" show-icon class="dialog-alert" />
       <el-alert title="仅公海门店（未分配业务员）可分配；目标业务员须具备 SALESMAN 角色且区域覆盖门店省市，跨区域时后端返回 409 STORE_409_002。" type="warning" :closable="false" show-icon class="dialog-alert" />
       <el-form ref="assignFormRef" :model="assignForm" :rules="assignRules" label-width="110px">
-        <el-form-item label="业务员用户 ID" prop="salesmanId">
-          <el-input v-model="assignForm.salesmanId" placeholder="请输入业务员用户 ID（纯数字）" maxlength="32" />
+        <el-form-item label="归属业务员" prop="salesmanId">
+          <el-select
+            v-model="assignForm.salesmanId"
+            filterable
+            clearable
+            placeholder="搜索选择业务员（姓名 / 手机号 / 区域）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in salesmen"
+              :key="String(s.userId)"
+              :label="salesmanOptionLabel(s)"
+              :value="String(s.userId)"
+            />
+          </el-select>
+          <div class="field-hint">
+            仅列出启用且具备 SALESMAN 角色的业务员（手机号脱敏）；选项后为负责区域编码（* 表示全部，空=无覆盖），跨区域将被后端拒绝（409 STORE_409_002）。
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -610,11 +660,38 @@ onMounted(() => {
           show-icon
           class="dialog-alert"
         />
-        <el-form-item label="原业务员 ID" prop="fromSalesmanId">
-          <el-input v-model="handoverForm.fromSalesmanId" placeholder="fromSalesmanId（纯数字）" maxlength="32" />
+        <el-form-item label="原业务员" prop="fromSalesmanId">
+          <el-select
+            v-model="handoverForm.fromSalesmanId"
+            filterable
+            clearable
+            placeholder="搜索选择原业务员（姓名 / 手机号 / 区域）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in salesmen"
+              :key="String(s.userId)"
+              :label="salesmanOptionLabel(s)"
+              :value="String(s.userId)"
+            />
+          </el-select>
         </el-form-item>
-        <el-form-item label="接收业务员 ID" prop="toSalesmanId">
-          <el-input v-model="handoverForm.toSalesmanId" placeholder="toSalesmanId（纯数字）" maxlength="32" />
+        <el-form-item label="接收业务员" prop="toSalesmanId">
+          <el-select
+            v-model="handoverForm.toSalesmanId"
+            filterable
+            clearable
+            placeholder="搜索选择接收业务员（姓名 / 手机号 / 区域）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in salesmen"
+              :key="String(s.userId)"
+              :label="salesmanOptionLabel(s)"
+              :value="String(s.userId)"
+            />
+          </el-select>
+          <div class="field-hint">下拉仅列出启用且具备 SALESMAN 角色的业务员；选项后展示脱敏手机号与负责区域编码。</div>
         </el-form-item>
         <el-form-item v-if="handoverForm.mode === 'PARTIAL_STORE_TRANSFER'" label="划转门店 ID">
           <el-input

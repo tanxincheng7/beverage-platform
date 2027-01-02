@@ -22,6 +22,7 @@ import { ROLE } from '@/types/auth'
 import { confirmAction } from '@/utils/confirm'
 import { idText, isValidId, isValidMoney, money, text, toPayloadId } from '@/utils/format'
 import StatusBadge from '@/components/StatusBadge.vue'
+import SecureFileLink from '@/components/SecureFileLink.vue'
 
 const auth = useAuthStore()
 const canOrg = computed(() => auth.hasRole([ROLE.SUPER_ADMIN, ROLE.ADMIN]))
@@ -644,6 +645,12 @@ async function refreshCurrent(): Promise<void> {
             <template #default="{ row }">
               <div class="muted">审核：{{ idText(row.reviewBy) }} {{ text(row.reviewTime) }} {{ text(row.reviewRemark) }}</div>
               <div class="muted">打款：{{ idText(row.paidBy) }} {{ text(row.paidTime) }} {{ text(row.payoutVoucherNo) }}</div>
+              <SecureFileLink
+                v-if="row.receiptUrl"
+                :source="row.receiptUrl"
+                title="打款回单"
+                label="查看打款回单"
+              />
             </template>
           </el-table-column>
           <el-table-column prop="createTime" label="申请时间" width="170" />
@@ -778,8 +785,8 @@ async function refreshCurrent(): Promise<void> {
         <el-form-item label="打款凭证号" required>
           <el-input v-model="payForm.payoutVoucherNo" maxlength="64" placeholder="银行流水号/回单编号" />
         </el-form-item>
-        <el-form-item label="回单图 URL">
-          <el-input v-model="payForm.receiptUrl" maxlength="255" placeholder="https://..." />
+        <el-form-item label="回单图 URL / key">
+          <el-input v-model="payForm.receiptUrl" maxlength="255" placeholder="https://... 或对象 key（如 payment/xxx.jpg）" />
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="payForm.remark" maxlength="255" />
