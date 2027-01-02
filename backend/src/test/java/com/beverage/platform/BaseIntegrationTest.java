@@ -56,6 +56,9 @@ public abstract class BaseIntegrationTest {
     @DynamicPropertySource
     static void paymentProperties(DynamicPropertyRegistry registry) {
         PaymentTestEnvironment.register(registry);
+        // 巡检告警 Webhook 在测试上下文统一指向共享 WireMock 桩路径（不影响生产默认空配置）
+        registry.add("ops.alert.webhook-url",
+                () -> PaymentTestEnvironment.wireMockBaseUrl() + "/ops-reconcile-webhook");
     }
 
     @BeforeEach

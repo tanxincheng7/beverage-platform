@@ -10,6 +10,12 @@ public interface StoreSfaFacade {
     /** 某业务员名下未删除门店数 */
     long countStoresBySalesman(Long salesmanId);
 
+    /** 门店分页列表（salesmanId != null 时强制仅返回该业务员名下门店；keyword 模糊匹配门店名称/编号） */
+    java.util.List<StoreSfaBrief> listStores(Long salesmanId, String keyword, int offset, int limit);
+
+    /** 与 {@link #listStores} 同口径的门店总数 */
+    long countStores(Long salesmanId, String keyword);
+
     /**
      * 仅当门店坐标为空时原子写入首次锁定坐标（gcj02）；已锁定或门店不存在返回 false，绝不覆盖已锁坐标。
      */

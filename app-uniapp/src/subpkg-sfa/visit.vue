@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
-import { getStoreDetail } from '@/api/customer'
-import { checkInVisit, listMyVisits, submitStoreCoordinate } from '@/api/sfa'
-import type { StoreDetailVo } from '@/types/auth'
-import type { VisitVo } from '@/types/sfa'
+import { checkInVisit, listMyVisits, listSfaStores, submitStoreCoordinate } from '@/api/sfa'
+import type { SfaStoreVo, VisitVo } from '@/types/sfa'
 import { useAuthStore } from '@/stores/auth'
-import { COORDINATE_SOURCE, ERROR_CODE, ROLE_CODE, SFA_CLIENT_TYPE, VISIT_STATUS } from '@/constants/enums'
+import { COORDINATE_SOURCE, ROLE_CODE, SFA_CLIENT_TYPE, VISIT_STATUS } from '@/constants/enums'
 import { isH5, captureCameraImage, isAppPlus, requestGcj02Location, sfaClientType } from '@/utils/platform'
 import { statusLabel } from '@/utils/labels'
 import { ApiError } from '@/utils/request'
@@ -18,15 +16,18 @@ const isSalesman = computed(() => auth.roles.includes(ROLE_CODE.SALESMAN))
 const h5 = isH5()
 const clientType = sfaClientType()
 
-// 门店查询
-const storeIdInput = ref('')
-const storeLookupLoading = ref(false)
-const storeLookupError = ref('')
-const store = ref<StoreDetailVo | null>(null)
+// 名下归属门店列表（GET /api/v1/sfa/stores）
+const storeKeyword = ref('')
+const storeList = ref<SfaStoreVo[]>([])
+const storeTotal = ref(0)
+const storePage = ref(1)
+const storePageSize = 20
+const storesLoading = ref(false)
+const storesLoadingMore = ref(false)
+const storesError = ref('')
+const store = ref<SfaStoreVo | null>(null)
 
-const storeHasCoordinate = computed(
-  () => store.value !== null && store.value.lng !== null && store.value.lng !== undefined && store.value.lat !== null && store.value.lat !== undefined
-)
+const storeHasCoordinate = computed(() => Boolean(store.value?.hasCoords))
 
 // 门店首次坐标提报
 const storeCoordLng = ref('')
@@ -84,11 +85,72 @@ async function loadHistory(): Promise<void> {
   }
 }
 
+async function loadStores(reset = true): Promise<void> {
+  if (!isSalesman.value) return
+  if (reset) {
+    if (storesLoading.value) return
+    storesLoading.value = true
+  } else {
+    if (storesLoadingMore.value || storeList.value.length >= storeTotal.value) return
+    storesLoadingMore.value = true
+  }
+  if (reset) {
+    storesError.value = ''
+  }
+  try {
+    const targetPage = reset ? 1 : storePage.value + 1
+    const result = await listSfaStores({
+      keyword: storeKeyword.value.trim() || undefined,
+      page: targetPage,
+      size: storePageSize
+    })
+    if (reset) {
+      storeList.value = result.records
+      storePage.value = 1
+    } else {
+      storeList.value = [...storeList.value, ...result.records]
+      storePage.value = targetPage
+    }
+    storeTotal.value = result.total
+    if (store.value) {
+      const refreshed = storeList.value.find((item) => String(item.id) === String(store.value!.id))
+      if (refreshed) {
+        store.value = refreshed
+      }
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '加载名下门店失败'
+    if (reset) {
+      storesError.value = message
+      storeList.value = []
+      storeTotal.value = 0
+    } else {
+      uni.showToast({ title: message, icon: 'none' })
+    }
+  } finally {
+    storesLoading.value = false
+    storesLoadingMore.value = false
+  }
+}
+
+function selectStore(item: SfaStoreVo): void {
+  store.value = item
+  if (item.hasCoords && item.lng !== null && item.lng !== undefined && item.lat !== null && item.lat !== undefined) {
+    storeCoordLng.value = String(item.lng)
+    storeCoordLat.value = String(item.lat)
+  } else {
+    storeCoordLng.value = ''
+    storeCoordLat.value = ''
+  }
+  coordError.value = ''
+  visitResult.value = null
+}
+
 onShow(() => {
   void (async () => {
     await ensureLogin()
     if (isSalesman.value) {
-      await loadHistory()
+      await Promise.all([loadHistory(), loadStores(true)])
     }
   })()
 })
@@ -96,6 +158,7 @@ onShow(() => {
 function handlePrivacyAccepted(): void {
   void ensureLogin()
   void loadHistory()
+  void loadStores(true)
 }
 
 function validateCoordStr(value: string, label: string, min: number, max: number): string | null {
@@ -105,37 +168,6 @@ function validateCoordStr(value: string, label: string, min: number, max: number
   const num = Number(trimmed)
   if (!Number.isFinite(num) || num < min || num > max) return `${label}超出范围`
   return null
-}
-
-async function lookupStore(): Promise<void> {
-  if (storeLookupLoading.value) return
-  const raw = storeIdInput.value.trim()
-  if (!/^\d+$/.test(raw)) {
-    storeLookupError.value = '请输入数字门店 ID'
-    store.value = null
-    return
-  }
-  storeLookupLoading.value = true
-  storeLookupError.value = ''
-  try {
-    await ensureLogin()
-    const detail = await getStoreDetail(raw, true)
-    store.value = detail
-    if (detail.lng !== null && detail.lat !== null && detail.lng !== undefined && detail.lat !== undefined) {
-      storeCoordLng.value = String(detail.lng)
-      storeCoordLat.value = String(detail.lat)
-    }
-    visitResult.value = null
-  } catch (err) {
-    const apiErr = err as ApiError
-    store.value = null
-    storeLookupError.value =
-      apiErr?.status === 403 || apiErr?.code === ERROR_CODE.AUTH_NO_PERMISSION
-        ? '未查询到名下归属门店（仅可操作本人名下门店）'
-        : apiErr?.message || '查询门店失败'
-  } finally {
-    storeLookupLoading.value = false
-  }
 }
 
 async function submitCoordinate(): Promise<void> {
@@ -155,7 +187,7 @@ async function submitCoordinate(): Promise<void> {
   try {
     await submitStoreCoordinate(store.value.id, storeCoordLng.value.trim(), storeCoordLat.value.trim())
     uni.showToast({ title: '门店坐标已提报，等待平台审核', icon: 'none' })
-    await lookupStore()
+    await loadStores(true)
   } catch (err) {
     const apiErr = err as ApiError
     coordError.value = apiErr?.message || '坐标提报失败'
@@ -229,7 +261,7 @@ async function submitCheckIn(): Promise<void> {
     return
   }
   if (!store.value) {
-    uni.showToast({ title: '请先查询并确认归属门店', icon: 'none' })
+    uni.showToast({ title: '请先选择归属门店', icon: 'none' })
     return
   }
   const lngErr = validateCoordStr(lng.value, '定位经度', -180, 180)
@@ -304,9 +336,6 @@ async function submitCheckIn(): Promise<void> {
         showCancel: false,
         confirmText: '我知道了'
       })
-    } else if (/GPS|手动|降级|说明/.test(message)) {
-      submitError.value = `${message}`
-      uni.showToast({ title: message, icon: 'none', duration: 3000 })
     } else {
       uni.showToast({ title: message, icon: 'none', duration: 3000 })
     }
@@ -314,7 +343,6 @@ async function submitCheckIn(): Promise<void> {
     submitting.value = false
   }
 }
-
 
 function confirmAbnormalDialog(): void {
   if (!abnormalDialogText.value.trim()) {
@@ -365,30 +393,56 @@ function distanceText(item: VisitVo): string {
         </view>
       </view>
 
-      <!-- 归属门店查询 -->
+      <!-- 归属门店选择（下拉/列表） -->
       <view class="card visit-section">
         <view class="visit-section__title">1. 选择归属门店</view>
         <view class="visit-section__hint">
-          当前后端暂未提供业务员名下门店列表接口，请手工输入归属门店 ID 查询（仅可操作本人名下门店）；门店 ID 可在平台门店资料中获取。
+          仅展示本人名下负责门店（支持门店名称/编号搜索，分页加载）；请先选择门店后再打卡。
         </view>
         <view class="visit-lookup">
           <input
-            v-model="storeIdInput"
+            v-model="storeKeyword"
             class="visit-input visit-lookup__input"
-            type="number"
-            maxlength="20"
-            placeholder="请输入归属门店 ID"
+            maxlength="64"
+            placeholder="搜索门店名称 / 编号"
+            confirm-type="search"
+            @confirm="loadStores(true)"
           />
-          <view class="btn-primary visit-lookup__btn" :class="{ 'is-disabled': storeLookupLoading }" @tap="lookupStore">
-            <text>{{ storeLookupLoading ? '查询中…' : '查询门店' }}</text>
+          <view class="btn-primary visit-lookup__btn" :class="{ 'is-disabled': storesLoading }" @tap="loadStores(true)">
+            <text>{{ storesLoading ? '查询中…' : '搜索' }}</text>
           </view>
         </view>
-        <view v-if="storeLookupError" class="visit-error">{{ storeLookupError }}</view>
+        <view v-if="storesError" class="visit-error">{{ storesError }}</view>
+        <view v-else-if="storesLoading && storeList.length === 0" class="muted visit-store-empty">正在加载名下门店…</view>
+        <view v-else-if="storeList.length === 0" class="muted visit-store-empty">暂无名下门店</view>
+        <view v-else class="store-list">
+          <view
+            v-for="item in storeList"
+            :key="String(item.id)"
+            class="store-option"
+            :class="{ 'is-active': store && String(store.id) === String(item.id) }"
+            @tap="selectStore(item)"
+          >
+            <view class="store-option__main">
+              <view class="store-option__name ellipsis">{{ item.storeName }}</view>
+              <view class="store-option__meta">
+                <text class="num">{{ item.storeNo }}</text>
+                <text v-if="item.provinceName || item.cityName"> · {{ item.provinceName || '' }}{{ item.cityName || '' }}</text>
+                <text> · {{ item.hasCoords ? '已录坐标' : '待录坐标' }}</text>
+              </view>
+            </view>
+            <StatusBadge :status="item.authStatus" :label="statusLabel(item.authStatus)" />
+          </view>
+        </view>
+        <view v-if="storeList.length > 0 && storeList.length < storeTotal" class="btn-ghost store-more" :class="{ 'is-disabled': storesLoadingMore }" @tap="loadStores(false)">
+          <text>{{ storesLoadingMore ? '加载中…' : `加载更多（${storeList.length}/${storeTotal}）` }}</text>
+        </view>
         <view v-if="store" class="store-card">
           <view class="store-card__name">{{ store.storeName }}</view>
           <view class="store-card__meta">
             <text class="num">门店编号 {{ store.storeNo }}</text>
             <text> · ID {{ store.id }}</text>
+            <text> · {{ statusLabel(store.authStatus) }}</text>
           </view>
           <view class="store-card__meta">
             <text>{{ store.provinceName || '' }}{{ store.cityName || '' }}{{ store.address || '' }}</text>
@@ -579,7 +633,7 @@ function distanceText(item: VisitVo): string {
               异常说明：{{ item.abnormalReason }}
             </view>
             <view v-if="item.photoUrl" class="history-item__meta history-item__key">
-              照片对象 key：{{ item.photoUrl }}（仅后台可预览）
+              照片对象 key：{{ item.photoUrl }}（受控存储）
             </view>
           </view>
         </view>
@@ -1076,4 +1130,59 @@ function distanceText(item: VisitVo): string {
   background: $brand-600;
   color: $gray-0;
 }
+
+.visit-store-empty {
+  padding: 16rpx 0;
+  text-align: center;
+}
+
+.store-list {
+  max-height: 520rpx;
+  overflow-y: auto;
+  margin-top: 12rpx;
+  border-radius: $r-md;
+  border: 2rpx solid $border-subtle;
+}
+
+.store-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  min-height: $hit-min;
+  padding: 16rpx 20rpx;
+  border-bottom: 2rpx solid $border-subtle;
+  background: $bg-surface;
+}
+
+.store-option:last-child {
+  border-bottom: 0;
+}
+
+.store-option.is-active {
+  background: $brand-50;
+  border-left: 4rpx solid $brand-600;
+}
+
+.store-option__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.store-option__name {
+  font-size: $fs-base;
+  font-weight: $fw-semibold;
+  color: $text-1;
+}
+
+.store-option__meta {
+  margin-top: 6rpx;
+  font-size: $fs-sm;
+  color: $text-3;
+}
+
+.store-more {
+  margin-top: 14rpx;
+}
+
 </style>

@@ -83,3 +83,19 @@ public interface ObjectStorageSpi {
 ## 6. 错误码
 
 复用 `docs/03-ENUMS-AND-ERRORS.md`：`SFA_403_001`（非门店归属业务员）、`SFA_404_001`（拜访/提报不存在）、`SFA_422_001`（坐标缺失/非法/门店坐标为空未提报）、`SFA_422_002`（未上传照片/空文件）、`COMMON_400_001`（文件 MIME/魔数/大小非法、超距无说明、降级无说明、APP_ONLY 拒绝 MANUAL）、`COMMON_409_001`（已锁坐标/状态不允许）、`AUTH_403_001`（角色无权限）。
+
+
+## 7. 业务员名下门店与代下单选品/报价（Sprint 3 Task 3.3 收口）
+
+- 鉴权：`GET /api/v1/sfa/stores`、`GET /api/v1/sfa/stores/{storeId}/products`、`POST /api/v1/sfa/stores/{storeId}/quote` 仅允许 `SALESMAN` / `SALES_MANAGER` / `SUPER_ADMIN`（其余 `403 AUTH_403_001`）。
+- `GET /api/v1/sfa/stores?keyword=&page=1&size=20`：
+  - `SALESMAN` 强制仅返回 `biz_store.salesman_id == 当前用户` 的门店；`SALES_MANAGER` / `SUPER_ADMIN` 可查全部未删除门店；
+  - `keyword` 模糊匹配 `store_name` / `store_no`；`page` 1~1000000、`size` 1~100，非法 `400 COMMON_400_001`；按 `id DESC`；
+  - 响应 `PageResultVo<SfaStoreVo>`：`SfaStoreVo { id, storeNo, storeName, provinceCode, provinceName, cityCode, cityName, address, authStatus, salesmanId, hasCoords, lng, lat }`（`hasCoords = lng/lat 均非空`）。
+- `GET /api/v1/sfa/stores/{storeId}/products?categoryId=&keyword=`：
+  - 强归属校验：门店 `salesman_id` 必须等于当前用户，否则 `403 SFA_403_001`（管理角色访问非本人归属门店同样拒绝，管理端使用后台商品接口）；
+  - 复用门店端上架/区域限售过滤与未认证防扒价（未 `APPROVED` 时 `basePrice=null`、`wholesalePriceVisible=false`）；
+  - 响应 `StoreSkuVo[]`（与门店端列表字段一致）。
+- `POST /api/v1/sfa/stores/{storeId}/quote`：
+  - 同样强归属校验（`403 SFA_403_001`）；请求体 `{ "items":[{ "skuId": ..., "qty": ... }] }`；
+  - 复用 `ProductPricingFacade.validatePurchaseRules/calculatePrices` 与 `PromoGiftFacade.calculateGifts`，4 级价、区域限售、MOQ/混批、买赠与金额全部由后端重算；未认证门店 `400 STORE_400_001`；区域限售 `422 PRODUCT_422_001`；响应 `QuoteResultVo`。
