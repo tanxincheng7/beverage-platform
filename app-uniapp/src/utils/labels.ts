@@ -112,12 +112,6 @@ export function statusLabel(status: string | null | undefined, fallback = '—')
   if (!status) {
     return fallback
   }
-  if (status === 'PENDING') {
-    return '待审核'
-  }
-  if (status === 'APPROVED') {
-    return '已通过'
-  }
   return STATUS_LABELS[status] ?? status
 }
 

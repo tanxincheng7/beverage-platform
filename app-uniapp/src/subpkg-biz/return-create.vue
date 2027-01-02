@@ -37,7 +37,9 @@ const ALLOWED_ORDER_STATUS = new Set<string>([
   ORDER_STATUS.COMPLETED
 ])
 
+
 const SHIPPED_STATUS = new Set<string>([ORDER_STATUS.SHIPPED, ORDER_STATUS.RECEIVED, ORDER_STATUS.COMPLETED])
+const CREDIT_UNSHIPPED_STATUS = new Set<string>([ORDER_STATUS.PAID_WAIT_PICK, ORDER_STATUS.PICKING])
 
 const returnType = ref<ReturnType | ''>('')
 const giftMode = ref<GiftRefundMode | ''>('')
@@ -57,7 +59,7 @@ const isShipped = computed(() => (order.value ? SHIPPED_STATUS.has(order.value.s
 const isCreditUnshipped = computed(
   () =>
     order.value?.settlementType === SETTLEMENT_TYPE.CREDIT &&
-    !(order.value ? SHIPPED_STATUS.has(order.value.status) : false)
+    CREDIT_UNSHIPPED_STATUS.has(order.value.status)
 )
 const isOrderEligible = computed(() =>
   order.value ? ALLOWED_ORDER_STATUS.has(order.value.status) && !isCreditUnshipped.value : false
