@@ -1,0 +1,48 @@
+name: app-uniapp-ci
+
+# 不设置 paths 过滤：确保每条 PR / 分支推送都会运行 app-uniapp-ci 检查。
+on:
+  pull_request:
+    branches:
+      - main
+      - 'sprint/**'
+  push:
+    branches:
+      - main
+      - 'sprint/**'
+
+permissions:
+  contents: read
+
+jobs:
+  app-uniapp-ci:
+    name: app-uniapp-ci
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app-uniapp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.31.0
+          run_install: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: app-uniapp/pnpm-lock.yaml
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck (vue-tsc strict)
+        run: pnpm typecheck
+
+      - name: Build mp-weixin
+        run: pnpm build:mp-weixin
