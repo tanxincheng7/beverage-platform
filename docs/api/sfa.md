@@ -93,9 +93,9 @@ public interface ObjectStorageSpi {
   - `keyword` 模糊匹配 `store_name` / `store_no`；`page` 1~1000000、`size` 1~100，非法 `400 COMMON_400_001`；按 `id DESC`；
   - 响应 `PageResultVo<SfaStoreVo>`：`SfaStoreVo { id, storeNo, storeName, provinceCode, provinceName, cityCode, cityName, address, authStatus, salesmanId, hasCoords, lng, lat }`（`hasCoords = lng/lat 均非空`）。
 - `GET /api/v1/sfa/stores/{storeId}/products?categoryId=&keyword=`：
-  - 强归属校验：门店 `salesman_id` 必须等于当前用户，否则 `403 SFA_403_001`（管理角色访问非本人归属门店同样拒绝，管理端使用后台商品接口）；
+  - 归属口径与列表一致：`SALES_MANAGER` / `SUPER_ADMIN` 可访问任意门店；普通 `SALESMAN` 必须满足门店 `salesman_id == 当前用户`，否则 `403 SFA_403_001`；
   - 复用门店端上架/区域限售过滤与未认证防扒价（未 `APPROVED` 时 `basePrice=null`、`wholesalePriceVisible=false`）；
   - 响应 `StoreSkuVo[]`（与门店端列表字段一致）。
 - `POST /api/v1/sfa/stores/{storeId}/quote`：
-  - 同样强归属校验（`403 SFA_403_001`）；请求体 `{ "items":[{ "skuId": ..., "qty": ... }] }`；
+  - 归属口径同上：管理角色可访问任意门店，普通 `SALESMAN` 非本人归属门店 `403 SFA_403_001`；请求体 `{ "items":[{ "skuId": ..., "qty": ... }] }`；
   - 复用 `ProductPricingFacade.validatePurchaseRules/calculatePrices` 与 `PromoGiftFacade.calculateGifts`，4 级价、区域限售、MOQ/混批、买赠与金额全部由后端重算；未认证门店 `400 STORE_400_001`；区域限售 `422 PRODUCT_422_001`；响应 `QuoteResultVo`。

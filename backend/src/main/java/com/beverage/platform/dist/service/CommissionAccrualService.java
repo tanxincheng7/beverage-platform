@@ -12,6 +12,7 @@ import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,6 +23,7 @@ import com.beverage.platform.common.enums.CommissionLedgerType;
 import com.beverage.platform.common.enums.CommissionRuleType;
 import com.beverage.platform.common.enums.OrderItemType;
 import com.beverage.platform.common.enums.SettlementType;
+import com.beverage.platform.common.enums.UserStatus;
 import com.beverage.platform.common.spi.OrderShippedCommissionEvent;
 import com.beverage.platform.common.spi.OrderShippedCommissionHook;
 import com.beverage.platform.common.spi.OrderShippedCommissionItem;
@@ -52,15 +54,17 @@ public class CommissionAccrualService implements OrderShippedCommissionHook {
     private final DistCommissionRuleMapper ruleMapper;
     private final DistCommissionLedgerMapper ledgerMapper;
     private final JsonMapper jsonMapper;
+    private final JdbcTemplate jdbcTemplate;
 
     public CommissionAccrualService(DistConfigReader configReader, DistRelationMapper relationMapper,
                                     DistCommissionRuleMapper ruleMapper, DistCommissionLedgerMapper ledgerMapper,
-                                    JsonMapper jsonMapper) {
+                                    JsonMapper jsonMapper, JdbcTemplate jdbcTemplate) {
         this.configReader = configReader;
         this.relationMapper = relationMapper;
         this.ruleMapper = ruleMapper;
         this.ledgerMapper = ledgerMapper;
         this.jsonMapper = jsonMapper;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Override
@@ -103,6 +107,15 @@ public class CommissionAccrualService implements OrderShippedCommissionHook {
         if (!DistConstants.NODE_STATUS_ACTIVE.equals(beneficiaryNode.getStatus())) {
             log.info("commission skipped: beneficiary relation disabled orderId={} level={} beneficiaryUserId={}",
                     event.orderId(), level, beneficiaryUserId);
+            return;
+        }
+        String beneficiaryUserStatus = jdbcTemplate.query(
+                "SELECT status FROM sys_user WHERE id = ?",
+                rs -> rs.next() ? rs.getString(1) : null, beneficiaryUserId);
+        if (UserStatus.DELETED.name().equals(beneficiaryUserStatus)
+                || UserStatus.DISABLED.name().equals(beneficiaryUserStatus)) {
+            log.info("commission skipped: beneficiary user {} orderId={} level={} beneficiaryUserId={}",
+                    beneficiaryUserStatus, event.orderId(), level, beneficiaryUserId);
             return;
         }
         if (Objects.equals(beneficiaryUserId, event.buyerUserId())

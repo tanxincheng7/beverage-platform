@@ -5,19 +5,31 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigDecimal;
 import java.net.http.HttpResponse;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import com.beverage.platform.common.spi.OrderShippedCommissionEvent;
+import com.beverage.platform.common.spi.OrderShippedCommissionItem;
+import com.beverage.platform.dist.service.CommissionAccrualService;
 
 /**
- * 移动端支持：账号自助注销接口集成测试（前置 409 阻断 / 匿名化释放手机号 / 旧 token 401 / 历史订单保留 / 跨用户隔离）。
+ * 移动端支持：账号自助注销接口集成测试（前置 409 阻断 / 匿名化释放手机号 / 旧 token 401 / 历史订单保留 / 跨用户隔离 /
+ * 在营门店 OWNER 禁止注销 / 分销节点置 DISABLED 且注销用户不再被计提佣金）。
  */
 class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
 
     private static final String DELETE_PATH = "/api/v1/auth/delete-account";
+    private static final String OWNER_BLOCK_MESSAGE = "请先完成门店主账号移交或联系管理员停用门店后再注销";
+
+    @Autowired
+    private CommissionAccrualService commissionAccrualService;
 
     private String seedOwner(long userId, String phone, long storeId) throws Exception {
         createUser(userId, phone, "注销测试" + userId, null);
@@ -34,12 +46,15 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
     void requiresLoginAndExplicitConfirmTextAndDeletesCleanAccountSafely() throws Exception {
         String phoneA = "13900009180";
         String phoneB = "13900009182";
+        // 9180 为门店 9301 的 STAFF（非 OWNER）：验证门店成员账号可正常自助注销并保留历史数据
+        createUser(9681L, "13900009681", "门店主账号9681", null);
+        createOwnedStore(9301L, 9681L, "APPROVED", "330000", "330100", "STANDARD", 1);
         createUser(9180L, phoneA, "注销用户A", null);
+        createMember(93100L, 9301L, 9180L, "STAFF", "ENABLED", 0, "ORDER_VIEW");
         jdbcTemplate.update("""
                 UPDATE sys_user SET wechat_unionid = 'union-del', wechat_openid_mp = 'mp-del',
                        wechat_openid_app = 'app-del' WHERE id = 9180
                 """);
-        createOwnedStore(9301L, 9180L, "APPROVED", "330000", "330100", "STANDARD", 1);
         createUser(9182L, phoneB, "保留用户B", null);
         createOwnedStore(9302L, 9182L, "APPROVED", "330000", "330100", "STANDARD", 1);
         seedBizOrder(9701L, "ORD-DEL-HIST", 9301L, "IT-店铺9301", 9180L, "COMPLETED", "CASH",
@@ -107,30 +122,29 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
     }
 
     @Test
-    void blocksOwnerWithUnsettledCreditBillUntilSettled() throws Exception {
+    void blocksOwnerWithUnsettledCreditBillUntilStoreDisabled() throws Exception {
         String phone = "13900009183";
         String token = seedOwner(9183L, phone, 9301L);
         seedBill(9801L, 990001L, 9301L, "2027-01", LocalDate.now().plusDays(10),
                 "100.00", "0.00", "100.00", "WAIT_REPAYMENT");
 
+        // 在营门店 OWNER 一律拦截，提示先移交主账号或停用门店
         HttpResponse<String> blocked = deleteAccount(token, "DELETE");
         assertEquals(409, blocked.statusCode(), blocked.body());
         assertEquals("COMMON_409_001", parse(blocked.body()).path("code").asText());
-        assertTrue(blocked.body().contains("未结清赊销账单"));
+        assertTrue(blocked.body().contains(OWNER_BLOCK_MESSAGE), blocked.body());
         assertEquals("ENABLED", jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = 9183", String.class));
 
-        jdbcTemplate.update("UPDATE biz_credit_bill SET status = 'PART_PAID' WHERE id = 9801");
-        assertEquals(409, deleteAccount(token, "DELETE").statusCode());
-
-        jdbcTemplate.update("UPDATE biz_credit_bill SET status = 'SETTLED' WHERE id = 9801");
+        // 管理员停用门店后允许注销
+        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
         assertEquals(200, deleteAccount(token, "DELETE").statusCode());
         assertEquals("DELETED", jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = 9183", String.class));
     }
 
     @Test
-    void blocksOwnerWithUnfinishedOrdersUntilAllTerminal() throws Exception {
+    void blocksOwnerWithUnfinishedOrdersUntilStoreDisabled() throws Exception {
         String token = seedOwner(9184L, "13900009184", 9301L);
         seedBizOrder(9702L, "ORD-DEL-OPEN", 9301L, "IT-店铺9301", 9184L, "WAIT_PAY", "CASH",
                 "OFFLINE_TRANSFER", null, "李四", "13800002222", "10.00", "0.00", "10.00", "0.00", "0.00",
@@ -142,17 +156,20 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
             HttpResponse<String> blocked = deleteAccount(token, "DELETE");
             assertEquals(409, blocked.statusCode(), status + " -> " + blocked.body());
             assertEquals("COMMON_409_001", parse(blocked.body()).path("code").asText());
-            assertTrue(blocked.body().contains("未完结订单"));
+            assertTrue(blocked.body().contains(OWNER_BLOCK_MESSAGE), blocked.body());
         }
         assertEquals("ENABLED", jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = 9184", String.class));
 
         jdbcTemplate.update("UPDATE biz_order SET status = 'COMPLETED' WHERE id = 9702");
+        // 门店仍在营业时仍拦截
+        assertEquals(409, deleteAccount(token, "DELETE").statusCode());
+        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
         assertEquals(200, deleteAccount(token, "DELETE").statusCode());
     }
 
     @Test
-    void blocksOwnerWithInflightReturnUntilCompleted() throws Exception {
+    void blocksOwnerWithInflightReturnUntilStoreDisabled() throws Exception {
         String token = seedOwner(9185L, "13900009185", 9301L);
         seedBizOrder(9703L, "ORD-DEL-RET", 9301L, "IT-店铺9301", 9185L, "COMPLETED", "CASH",
                 "OFFLINE_TRANSFER", null, "王五", "13800003333", "10.00", "0.00", "10.00", "10.00", "0.00",
@@ -166,9 +183,10 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
             jdbcTemplate.update("UPDATE biz_return_order SET status = ? WHERE id = 9601", status);
             HttpResponse<String> blocked = deleteAccount(token, "DELETE");
             assertEquals(409, blocked.statusCode(), status + " -> " + blocked.body());
-            assertTrue(blocked.body().contains("在途售后单"));
+            assertTrue(blocked.body().contains(OWNER_BLOCK_MESSAGE), blocked.body());
         }
         jdbcTemplate.update("UPDATE biz_return_order SET status = 'COMPLETED' WHERE id = 9601");
+        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
         assertEquals(200, deleteAccount(token, "DELETE").statusCode());
     }
 
@@ -200,5 +218,50 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
         assertEquals(200, deleteAccount(token, "DELETE").statusCode());
         assertEquals("DELETED", jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = 9186", String.class));
+    }
+
+    @Test
+    void activeOwnerBlockedAndDistRelationDisabledSoDeletedBeneficiaryGetsNoCommission() throws Exception {
+        createAdminUser();
+        String adminToken = adminToken();
+        createGlobalRule(adminToken, "注销停用测试一级按单", 1, "FIXED_PER_ORDER", "10.00", null, "PROPORTIONAL");
+
+        String phone = "13900009188";
+        String token = seedOwner(9188L, phone, 9301L);
+        seedRelation(7030L, 9188L, null, "/", 0, "ACTIVE");
+        seedRelation(7031L, 9123L, 7030L, "/7030/", 1, "ACTIVE");
+
+        // 在营门店 OWNER 注销被 409 拦截，分销节点保持 ACTIVE
+        HttpResponse<String> blocked = deleteAccount(token, "DELETE");
+        assertEquals(409, blocked.statusCode(), blocked.body());
+        assertTrue(blocked.body().contains(OWNER_BLOCK_MESSAGE), blocked.body());
+        assertEquals("ACTIVE", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_dist_relation WHERE id = 7030", String.class));
+
+        // 停用门店后注销成功，分销节点原子置 DISABLED
+        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
+        HttpResponse<String> deleted = deleteAccount(token, "DELETE");
+        assertEquals(200, deleted.statusCode(), deleted.body());
+        assertEquals("DELETED", jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_user WHERE id = 9188", String.class));
+        assertEquals("DISABLED", jdbcTemplate.queryForObject(
+                "SELECT status FROM biz_dist_relation WHERE id = 7030", String.class));
+
+        OrderShippedCommissionItem mainItem = new OrderShippedCommissionItem("NORMAL", 8500L, "测试主品",
+                1, bd("10.00"), bd("10.00"));
+        LocalDateTime shippedAt = LocalDateTime.now();
+        LocalDateTime expireAt = shippedAt.plusDays(15);
+        // 下线（9123）出库：受益节点已 DISABLED，不得为已注销用户计提佣金
+        commissionAccrualService.onOrderShipped(new OrderShippedCommissionEvent(73201L, "ORD-73201", 9301L, 9188L,
+                9123L, 9680L, "CASH", "WECHAT_JSAPI", bd("10.00"), bd("0.00"), bd("10.00"),
+                shippedAt, expireAt, List.of(mainItem)));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_dist_commission_ledger WHERE user_id = 9188 AND order_id = 73201"));
+
+        // 即使节点被错误恢复 ACTIVE，用户 status=DELETED 仍必须跳过计提
+        jdbcTemplate.update("UPDATE biz_dist_relation SET status = 'ACTIVE' WHERE id = 7030");
+        commissionAccrualService.onOrderShipped(new OrderShippedCommissionEvent(73202L, "ORD-73202", 9301L, 9188L,
+                9123L, 9680L, "CASH", "WECHAT_JSAPI", bd("10.00"), bd("0.00"), bd("10.00"),
+                shippedAt, expireAt, List.of(mainItem)));
+        assertEquals(0, count("SELECT COUNT(*) FROM biz_dist_commission_ledger WHERE user_id = 9188 AND order_id = 73202"));
     }
 }

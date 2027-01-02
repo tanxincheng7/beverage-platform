@@ -44,8 +44,7 @@ public class SfaStoreController {
                                                           @RequestParam(required = false) Integer page,
                                                           @RequestParam(required = false) Integer size) {
         long currentUserId = StpUtil.getLoginIdAsLong();
-        boolean managerView = StpUtil.hasRole(RoleCode.SUPER_ADMIN.name())
-                || StpUtil.hasRole(RoleCode.SALES_MANAGER.name());
+        boolean managerView = isManagerView();
         Long salesmanFilter = managerView ? null : currentUserId;
         return ApiResult.ok(sfaStoreService.listStores(salesmanFilter, keyword, page, size));
     }
@@ -56,7 +55,8 @@ public class SfaStoreController {
                                                     @RequestParam(required = false) Long categoryId,
                                                     @RequestParam(required = false) String keyword) {
         long currentUserId = StpUtil.getLoginIdAsLong();
-        return ApiResult.ok(sfaStoreService.listProducts(currentUserId, storeId, categoryId, keyword));
+        return ApiResult.ok(sfaStoreService.listProducts(currentUserId, isManagerView(), storeId, categoryId,
+                keyword));
     }
 
     @Operation(summary = "代下单报价预览（强校验门店归属业务员；后端重算 4 级价/赠品，未认证门店 400 STORE_400_001）")
@@ -64,6 +64,10 @@ public class SfaStoreController {
     public ApiResult<QuoteResultVo> quote(@PathVariable Long storeId,
                                          @Valid @RequestBody QuoteRequest request) {
         long currentUserId = StpUtil.getLoginIdAsLong();
-        return ApiResult.ok(sfaStoreService.quote(currentUserId, storeId, request.items()));
+        return ApiResult.ok(sfaStoreService.quote(currentUserId, isManagerView(), storeId, request.items()));
+    }
+
+    private static boolean isManagerView() {
+        return StpUtil.hasRole(RoleCode.SUPER_ADMIN.name()) || StpUtil.hasRole(RoleCode.SALES_MANAGER.name());
     }
 }

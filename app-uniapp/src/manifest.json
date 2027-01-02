@@ -31,7 +31,17 @@
         }
       }
     },
-    "modules": {},
+    "modules": {
+      "Geolocation": {},
+      "Camera": {},
+      "Payment": {
+        "wxpay": {},
+        "alipay": {}
+      },
+      "OAuth": {
+        "weixin": {}
+      }
+    },
     "distribute": {
       "android": {
         "permissions": [
@@ -54,13 +64,42 @@
           "NSPhotoLibraryUsageDescription": "仅用于从相册选择门店门头照、营业执照与业务凭证图片。",
           "NSPhotoLibraryAddUsageDescription": "仅用于保存您主动选择的业务凭证图片。"
         }
+      },
+      "sdkConfigs": {
+        "payment": {
+          "weixin": {
+            "__platform__": [
+              "ios",
+              "android"
+            ],
+            "appid": "__REPLACE_WECHAT_APP_ID__",
+            "UniversalLinks": "__REPLACE_WECHAT_UNIVERSAL_LINKS__"
+          },
+          "alipay": {
+            "__platform__": [
+              "ios",
+              "android"
+            ],
+            "appid": "__REPLACE_ALIPAY_APP_ID__"
+          }
+        },
+        "oauth": {
+          "weixin": {
+            "__platform__": [
+              "ios",
+              "android"
+            ],
+            "appid": "__REPLACE_WECHAT_APP_ID__",
+            "appsecret": "__REPLACE_WECHAT_APP_SECRET__",
+            "UniversalLinks": "__REPLACE_WECHAT_UNIVERSAL_LINKS__"
+          }
+        }
       }
     }
   },
   "mp-weixin": {
-    "appid": "touristappid",
+    "appid": "wxREPLACE_BEFORE_UPLOAD",
     "setting": {
-      "urlCheck": false,
       "es6": true,
       "postcss": true,
       "minified": true
@@ -71,7 +110,9 @@
         "desc": "仅用于门店建档坐标采集与拜访打卡位置核验（gcj02），未集成任何商业地图 SDK"
       }
     },
-    "requiredPrivateInfos": ["getLocation"]
+    "requiredPrivateInfos": [
+      "getLocation"
+    ]
   },
   "h5": {
     "title": "饮料整箱订货",

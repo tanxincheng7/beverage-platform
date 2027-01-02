@@ -62,22 +62,30 @@ public class SfaStoreService {
         return new PageResultVo<>(records, total, page, size);
     }
 
-    public List<StoreSkuVo> listProducts(Long currentUserId, Long storeId, Long categoryId, String keyword) {
-        requireOwnedStore(currentUserId, storeId);
+    public List<StoreSkuVo> listProducts(Long currentUserId, boolean managerView, Long storeId,
+                                         Long categoryId, String keyword) {
+        requireStoreAccess(currentUserId, managerView, storeId);
         return productCatalogFacade.listProducts(storeId, categoryId, keyword);
     }
 
-    public QuoteResultVo quote(Long currentUserId, Long storeId, List<PurchaseItem> items) {
-        requireOwnedStore(currentUserId, storeId);
+    public QuoteResultVo quote(Long currentUserId, boolean managerView, Long storeId, List<PurchaseItem> items) {
+        requireStoreAccess(currentUserId, managerView, storeId);
         if (items == null || items.isEmpty()) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "items 不能为空");
         }
         return productCatalogFacade.quote(storeId, items);
     }
 
-    private void requireOwnedStore(Long currentUserId, Long storeId) {
+    /**
+     * 管理角色（SALES_MANAGER / SUPER_ADMIN）与列表口径一致可访问任意门店；
+     * 普通 SALESMAN 必须为门店归属业务员，否则 403 SFA_403_001。
+     */
+    private void requireStoreAccess(Long currentUserId, boolean managerView, Long storeId) {
         if (storeId == null) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "storeId 不能为空");
+        }
+        if (managerView) {
+            return;
         }
         Long ownerSalesmanId = storeOwnershipProvider.getSalesmanId(storeId);
         if (ownerSalesmanId == null || !ownerSalesmanId.equals(currentUserId)) {

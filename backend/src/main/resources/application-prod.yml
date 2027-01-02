@@ -1,6 +1,8 @@
 # 生产配置骨架：全部连接口令与支付密钥由部署环境变量注入，仓库不包含任何真实密钥。
 server:
   port: ${SERVER_PORT:8080}
+  # 反向代理（Nginx）以 X-Forwarded-* 传递真实协议/客户端 IP，由 Spring 框架还原
+  forward-headers-strategy: framework
 
 spring:
   datasource:
@@ -23,6 +25,10 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: true
     validate-on-migrate: true
+    # 上线后若存在已应用但当前镜像缺失的历史迁移（如回滚/分支差异）不阻断启动审计；严禁修改已提交迁移
+    ignore-missing-migrations: true
+    # Spring Boot 4 / Flyway 12 实际生效的等价项（*:missing 对应历史已应用但当前镜像缺失的迁移）
+    ignore-migration-patterns: "*:missing"
   servlet:
     multipart:
       max-file-size: 10MB

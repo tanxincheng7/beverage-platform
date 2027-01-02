@@ -23,6 +23,8 @@ const DELIVERY_LABELS: Record<string, string> = {
 }
 
 const barcode = computed(() => encodeCode128B(slip.value?.orderNo ?? ' '))
+const itemCount = computed(() => slip.value?.items?.length ?? 0)
+const longOrderWarning = computed(() => itemCount.value > 8)
 const pageCss = computed(() =>
   mode.value === 'a4' ? '@page { size: A4 portrait; margin: 8mm; }' : '@page { size: 241mm 140mm; margin: 0; }'
 )
@@ -90,6 +92,11 @@ onBeforeUnmount(() => {
       <span v-if="slip" class="muted">打印次数：{{ slip.printCount }}（每次调用后端打印接口 print_count 原子 +1）</span>
     </div>
 
+    <div v-if="slip && longOrderWarning" class="delivery-warning no-print" role="alert">
+      明细共 {{ itemCount }} 行（超过 8 行）：241mm×140mm 连续纸单页可能容纳不下，建议切换「A4 等分三联」或分页打印；
+      系统已取消固定高度静默裁切，应付合计与第三联回单联均会完整输出。
+    </div>
+
     <div v-if="loading" class="state-box no-print">正在加载送货单数据…</div>
     <div v-else-if="errorMessage" class="state-box no-print">{{ errorMessage }}</div>
 
@@ -108,7 +115,7 @@ onBeforeUnmount(() => {
             <svg
               class="barcode-svg"
               :viewBox="`0 0 ${barcode.modules} 34`"
-              preserveAspectRatio="none"
+              preserveAspectRatio="xMidYMid meet"
               role="img"
               aria-label="Code128 条码"
             >
@@ -231,13 +238,28 @@ onBeforeUnmount(() => {
 }
 
 .sheet-wrap--a4 {
-  width: min-content;
+  width: fit-content;
+  max-width: 194mm;
+}
+
+.delivery-warning {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid #f5a524;
+  border-left: 4px solid #f5a524;
+  border-radius: 8px;
+  background: #fff8eb;
+  color: #a85a00;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .delivery-sheet {
   width: 241mm;
-  height: 140mm;
+  min-height: 140mm;
+  height: auto;
   display: flex;
+  align-items: stretch;
   background: #fff;
   color: #000;
   font-family: 'SimSun', 'Noto Sans SC', monospace;
@@ -245,18 +267,19 @@ onBeforeUnmount(() => {
   line-height: 1.25;
 }
 
+/* A4 模式：使用 zoom 等比缩放（影响布局尺寸），避免 transform 布局盒仍为 241mm 导致第三联被裁切 */
 .delivery-sheet--a4 {
-  transform: scale(0.7);
-  transform-origin: top left;
+  zoom: 0.7;
 }
 
 .copy {
   width: 80.33mm;
-  height: 140mm;
+  min-height: 140mm;
+  height: auto;
   box-sizing: border-box;
   padding: 2mm 2.5mm;
   border-right: 0.2mm dashed #000;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .copy:last-child {
@@ -403,7 +426,7 @@ onBeforeUnmount(() => {
 
   :global(html) {
     width: 241mm;
-    height: 140mm;
+    height: auto;
   }
 
   :global(html.a4-mode) {
@@ -429,12 +452,16 @@ onBeforeUnmount(() => {
   }
 
   .sheet-wrap--a4 {
-    width: auto;
-    overflow: hidden;
+    width: 194mm;
+    max-width: 194mm;
+    overflow: visible;
   }
 
   .delivery-sheet {
+    height: auto;
+    min-height: 140mm;
     page-break-after: always;
+    page-break-inside: auto;
   }
 
   .delivery-sheet:last-child {
@@ -442,8 +469,19 @@ onBeforeUnmount(() => {
   }
 
   .delivery-sheet--a4 {
-    transform: scale(0.7);
-    transform-origin: top left;
+    zoom: 0.7;
+    width: 241mm;
+  }
+
+  .copy {
+    height: auto;
+    min-height: 140mm;
+    overflow: visible;
+    page-break-inside: auto;
+  }
+
+  .items-table tfoot {
+    display: table-footer-group;
   }
 }
 </style>

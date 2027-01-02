@@ -45,7 +45,11 @@ jobs:
         run: pnpm typecheck
 
       - name: Build mp-weixin
+        env:
+          VITE_API_BASE_URL: https://ci-placeholder.invalid
         run: pnpm build:mp-weixin
 
       - name: Build h5
+        env:
+          VITE_API_BASE_URL: https://ci-placeholder.invalid
         run: pnpm build:h5

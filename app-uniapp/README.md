@@ -6,7 +6,9 @@
 - `@dcloudio/*`：`3.0.0-alpha-5040120261223001`（Vue 3 编译器 5.41，镜像源可用且一致的发布版本）
 - Vue `3.4.21`、Pinia `2.1.7`、Vite `5.2.8`、TypeScript `~5.9.3`、vue-tsc `2.2.10`、Sass `1.77.8`
 - Node 24 / pnpm 12 实测通过：`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm build:mp-weixin`、`pnpm build:h5`
-- 工程同时兼容 HBuilderX 打开云打包（`manifest.json` 已配置 App 端隐私提示、权限说明、iOS `ITSAppUsesNonExemptEncryption=false`）与微信开发者工具调试：`manifest.json` 的 `mp-weixin.appid` 为占位 `touristappid`（游客模式），云打包/真机预览前请替换为自有真实 AppID；`appid` 为 `__UNI__...` 占位，需在 DCloud 重新获取。
+- 工程同时兼容 HBuilderX 打开云打包（`manifest.json` 已配置 App 端隐私提示、权限说明、iOS `ITSAppUsesNonExemptEncryption=false`）与微信开发者工具调试：
+  - `manifest.json` 的 `mp-weixin.appid` 为**明确占位** `wxREPLACE_BEFORE_UPLOAD`，提审/上传前必须替换为真实企业小程序 AppID，并在微信公众平台配置合法 `https` 业务域名（已移除 `urlCheck: false`，不得依赖开发者工具跳过域名校验上线）；
+  - `appid` 为 `__UNI__...` 占位，需在 DCloud 重新获取；`app-plus.modules` 声明原生模块 `Geolocation`、`Camera`、`Payment`（`wxpay` + `alipay`）、`OAuth`（`weixin`），`distribute.sdkConfigs` 中均为 `__REPLACE_*` 占位，发版前替换；**未引入任何高德/百度/腾讯商业地图 SDK，定位仅走原生系统 Geolocation（gcj02）**。
 
 ## 2. 常用命令
 ```bash
@@ -18,10 +20,11 @@ pnpm typecheck         # vue-tsc --noEmit
 ```
 
 ## 3. 后端地址与配置
-- 默认 App / 微信小程序直连本地 `http://127.0.0.1:8080`；H5 默认同源 `/api`（Vite devServer 代理至本地 8080）。
-- 真机/测试环境通过构建环境变量 `VITE_API_BASE_URL` 覆盖，参考 `.env.example`；**严禁写入生产域名/密钥**。
+- 开发模式默认 App / 微信小程序可用本地 `http://127.0.0.1:8080`；H5 默认同源 `/api`（Vite devServer 代理至本地 8080）。
+- **生产构建强制校验**：`MP-WEIXIN` / `APP-PLUS` 生产构建（非 dev）若 `VITE_API_BASE_URL` 为空、指向 `localhost/127.0.0.1` 或非 `https://`，`src/config/index.ts` 启动即 `throw` 硬失败，绝不静默回落到 `127.0.0.1:8080`；构建命令示例：`VITE_API_BASE_URL=https://api.example.com pnpm build:mp-weixin`。H5 生产默认同源 `/api`。
+- `VITE_WECHAT_LOGIN_ENABLED`：小程序微信一键登录按钮开关，默认 `false`（不渲染按钮，避免后端 `wechat.auth.enabled=false` 时点出必错 toast）；启用步骤：① 后端配置 `WECHAT_AUTH_ENABLED=true` 并接入真实小程序 AppID/Secret；② 替换 `manifest.json` 小程序 AppID 并在微信公众平台配置合法 HTTPS 域名与隐私协议；③ 构建时注入 `VITE_WECHAT_LOGIN_ENABLED=true` 后重新发版。
 - `VITE_SERVICE_PHONE`：平台客服/业务员联系电话（构建时注入），用于「我的 → 一键联系客服/业务员」的 `uni.makePhoneCall`；留空时页面提示未配置，源码不硬编码任何真实手机号。
-- 微信开发者工具本地联调需在「详情 → 本地设置」勾选“不校验合法域名…”；真机需在微信公众平台配置业务域名（HTTPS）。
+- 本地联调需在微信开发者工具手动临时勾选“不校验合法域名…”；测试/生产构建与真机必须使用真实 HTTPS 业务域名。
 
 ## 4. 分包与页面清单
 主包（`pages`）保留高频 tabBar 与核心下单页：
@@ -30,11 +33,11 @@ pnpm typecheck         # vue-tsc --noEmit
 分包（`subPackages`）：
 - `subpkg-store`：`register` 门店入驻与认证（门头照/营业执照真实上传 `scene=STORE_CERT`）、`switch` 切换门店、`members` 门店子账号（仅 OWNER 可增/禁/启 STAFF）。
 - `subpkg-biz`：`order-detail` 订单详情（模式 A 待确认赊销单 OWNER 确认卡、STAFF 禁用提示、自助秒退/对公已核销引导售后、确认收货、再来一单）、`payment` 支付收银台（App 微信/支付宝、小程序仅微信 JSAPI + 对公回单、H5 仅对公回单）、`credit` 月结赊销与预存款（仅 OWNER，额度卡实心 `#0A72E0`/冻结逾期 `#E5484D`、账单明细、授信/预存流水、线上/线下还款）、`return-create` / `return-list` / `return-detail` 售后退货与破损仅退款（RETURN_GOODS 仅已出库单；DAMAGE_REFUND 相机现拍强制上传 `scene=RETURN_DAMAGE` 且硬禁 RETURN_GIFT；破门槛赠品二选一；待审核可撤回与赠品欠款提示）、`invoice` / `invoice-create` / `invoice-detail` 开票抬头与申请（企业税号/开户行必填校验、专票完整信息校验、抬头快照与 RED_FLUSHED 红冲徽章）。
-- `subpkg-sfa`：`visit` 拜访打卡（门店 ID 手工查询、原生 `gcj02` 定位、相机现拍、multipart 提交、超距异常说明弹窗、MANUAL 降级、APP_ONLY 引导 App、首次坐标提报与历史记录）、`assisted-order` 模式 A 代下单（生成待确认订单与分享卡片/`onShareAppMessage`/复制令牌）、`commission` 推广奖励与提现（负余额红色「待追偿」、直推/间推团队、奖励流水、前端防重 requestNo 的银行卡提现与提现记录）。
+- `subpkg-sfa`：`visit` 拜访打卡（名下门店列表搜索选择、原生 `gcj02` 定位、相机现拍、multipart 提交、超距异常说明弹窗、MANUAL 降级、APP_ONLY 引导 App、首次坐标提报与历史记录）、`assisted-order` 模式 A 代下单（名下门店选择、商品搜索/步进器、后端报价预览、生成待确认订单与分享卡片/`onShareAppMessage`/复制令牌）、`commission` 推广奖励与提现（负余额红色「待追偿」、直推/间推团队、奖励流水、前端防重 requestNo 的银行卡提现与提现记录）。
 
 ## 5. 隐私与合规
 - 除纯政策阅读页 `pages/legal/index` 外，所有业务页面均渲染 `PrivacyGate` 隐私政策弹窗：同意前所有业务请求在 `src/utils/request.ts`、`src/utils/upload.ts` 被阻断；定位、相机现拍、微信登录、支付 SDK 调起前均再次校验 `isPrivacyAccepted()`，不初始化任何统计/推送/商业地图 SDK。
-- `manifest.json` 关闭 uni 统计（`uniStatistics.enable=false`），未引入任何商业地图 SDK；定位仅使用原生 `uni.getLocation({ type: 'gcj02' })`（SFA 打卡经 `uni.getLocation`/`wx.getLocation` 原生能力，H5 仅允许手动填写 gcj02 坐标并提示前往 App/小程序打卡）。
+- `manifest.json` 关闭 uni 统计（`uniStatistics.enable=false`），未引入任何商业地图 SDK；定位仅使用原生 `uni.getLocation({ type: 'gcj02' })`（SFA 打卡经 `uni.getLocation`/`wx.getLocation` 原生能力，H5 仅允许手动填写 gcj02 坐标并提示前往 App/小程序打卡）；`app-plus.modules` 仅声明原生 `Geolocation`、`Camera`、`Payment`、`OAuth`。
 - 图片上传统一走 `uni.uploadFile` multipart（`satoken` 头 + 隐私前置校验 + json-bigint 解析）：`STORE_CERT`、`PAYMENT_PROOF`、`RETURN_DAMAGE`。
 - 金额全链路字符串处理（`src/utils/money.ts` 分位算术，无 `parseFloat`），不使用 `linear-gradient`，所有金额/数量/单号使用 `.num`/`.num-money`。
 

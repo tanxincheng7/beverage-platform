@@ -1,12 +1,14 @@
 package com.beverage.platform.auth.service;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,28 +42,60 @@ import cn.dev33.satoken.stp.StpUtil;
 public class AuthService {
 
     private static final String CONFIRM_DELETE_TEXT = "DELETE";
+    private static final int LOGIN_MAX_FAILURES = 5;
+    private static final Duration LOGIN_LOCK_TTL = Duration.ofMinutes(15);
+    private static final String LOGIN_FAIL_KEY_PREFIX = "auth:login:fail:";
+    private static final String LOGIN_LOCK_KEY_PREFIX = "auth:login:lock:";
+    private static final String DIST_NODE_STATUS_ACTIVE = "ACTIVE";
+    private static final String DIST_NODE_STATUS_DISABLED = "DISABLED";
 
     private final SysUserMapper sysUserMapper;
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     private final JdbcTemplate jdbcTemplate;
+    private final StringRedisTemplate stringRedisTemplate;
 
     public AuthService(SysUserMapper sysUserMapper,
                        org.springframework.security.crypto.password.PasswordEncoder passwordEncoder,
-                       JdbcTemplate jdbcTemplate) {
+                       JdbcTemplate jdbcTemplate,
+                       StringRedisTemplate stringRedisTemplate) {
         this.sysUserMapper = sysUserMapper;
         this.passwordEncoder = passwordEncoder;
         this.jdbcTemplate = jdbcTemplate;
+        this.stringRedisTemplate = stringRedisTemplate;
     }
 
     public LoginVo login(LoginRequest request) {
+        String phone = request == null || request.phone() == null ? "" : request.phone().trim();
+        String password = request == null || request.password() == null ? "" : request.password();
+        String failKey = LOGIN_FAIL_KEY_PREFIX + phone;
+        String lockKey = LOGIN_LOCK_KEY_PREFIX + phone;
+        if (Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey))) {
+            throw new BizException(CommonErrorCode.RATE_LIMITED, "登录失败次数过多，请 15 分钟后再试");
+        }
         SysUser user = sysUserMapper.selectOne(
-                new LambdaQueryWrapper<SysUser>().eq(SysUser::getPhone, request.phone()));
-        if (user == null || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+                new LambdaQueryWrapper<SysUser>().eq(SysUser::getPhone, phone));
+        boolean credentialsMatch = user != null
+                && user.getPasswordHash() != null
+                && passwordEncoder.matches(password, user.getPasswordHash());
+        if (!credentialsMatch) {
+            // 防枚举：账号不存在与密码错误统一返回 AUTH_401_002；连续失败 5 次锁定 15 分钟
+            Long failures = stringRedisTemplate.opsForValue().increment(failKey);
+            long failCount = failures == null ? 1L : failures;
+            if (failCount == 1L) {
+                stringRedisTemplate.expire(failKey, LOGIN_LOCK_TTL);
+            }
+            if (failCount >= LOGIN_MAX_FAILURES) {
+                stringRedisTemplate.opsForValue().set(lockKey, "1", LOGIN_LOCK_TTL);
+                stringRedisTemplate.delete(failKey);
+                throw new BizException(CommonErrorCode.RATE_LIMITED, "登录失败次数过多，请 15 分钟后再试");
+            }
             throw new BizException(AuthErrorCode.BAD_CREDENTIALS);
         }
         if (!UserStatus.ENABLED.name().equals(user.getStatus())) {
             throw new BizException(AuthErrorCode.ACCOUNT_DISABLED);
         }
+        // 登录成功清零该手机号失败计数
+        stringRedisTemplate.delete(failKey);
         StpUtil.login(user.getId());
         SaSession session = StpUtil.getSession();
         session.set("nickname", user.getNickname());
@@ -100,6 +134,7 @@ public class AuthService {
         if (UserStatus.DELETED.name().equals(user.getStatus())) {
             throw new BizException(CommonErrorCode.CONFLICT, "账号已注销");
         }
+        assertNoActiveOwnedStores(userId);
         assertNoOwnerStoreBlockers(userId);
         assertNoCommissionBlockers(userId);
 
@@ -119,6 +154,24 @@ public class AuthService {
                    SET status = ?, update_by = ?, update_time = NOW()
                  WHERE user_id = ? AND status = ?
                 """, StoreMemberStatus.DISABLED.name(), userId, userId, StoreMemberStatus.ENABLED.name());
+        // 同步禁用分销关系节点，防止注销账号继续作为下线受益人计提佣金（只改状态，保留历史账本）
+        jdbcTemplate.update("""
+                UPDATE biz_dist_relation
+                   SET status = ?, update_by = ?, update_time = NOW()
+                 WHERE user_id = ? AND status = ?
+                """, DIST_NODE_STATUS_DISABLED, userId, userId, DIST_NODE_STATUS_ACTIVE);
+    }
+
+    /** 防止注销后留下孤儿在营门店：仍为任一 ACTIVE 门店 owner_user_id 的账号直接拦截 */
+    private void assertNoActiveOwnedStores(Long userId) {
+        Integer activeOwned = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM biz_store
+                 WHERE owner_user_id = ? AND deleted = 0 AND status = ?
+                """, Integer.class, userId, StoreStatus.ACTIVE.name());
+        if (activeOwned != null && activeOwned > 0) {
+            throw new BizException(CommonErrorCode.CONFLICT,
+                    "您仍是在营门店的主账号（OWNER），请先完成门店主账号移交或联系管理员停用门店后再注销");
+        }
     }
 
     private void assertNoOwnerStoreBlockers(Long userId) {

@@ -7,6 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -91,6 +95,23 @@ class MobileFileUploadIntegrationTest extends SfaInvoiceExportTestSupport {
         String webpKey = parse(webpResp.body()).path("data").path("key").asText();
         assertTrue(webpKey.matches("^store/\\d{8}/[0-9a-f]{32}\\.webp$"), webpKey);
         uploadedKeys.add(webpKey);
+    }
+
+    @Test
+    void rejectsWhenDailyUploadQuotaExceeded() throws Exception {
+        String token = loginUploader();
+        String dateDir = LocalDate.now(ZoneId.of("Asia/Shanghai")).format(DateTimeFormatter.BASIC_ISO_DATE);
+        String quotaKey = "upload:daily:" + USER_ID + ":" + dateDir;
+        stringRedisTemplate.opsForValue().set(quotaKey, "200", Duration.ofDays(2));
+        try {
+            HttpResponse<String> resp = upload(token, Map.of("scene", "STORE_CERT"), "quota.jpg",
+                    "image/jpeg", jpegBytes());
+            assertEquals(429, resp.statusCode(), resp.body());
+            assertEquals("COMMON_429_001", parse(resp.body()).path("code").asText());
+            assertFalse(resp.body().contains("payment/"));
+        } finally {
+            stringRedisTemplate.delete(quotaKey);
+        }
     }
 
     @Test
