@@ -13,7 +13,7 @@
 
 - [ ] 生产域名解析生效：【API 域名，如 https://api.【域名占位】】、【PC 后台域名，如 https://admin.【域名占位】】、【对象存储/文件域名（非公开访问）】；ICP 备案与域名主体与【公司全称】一致。
 - [ ] SSL/TLS 证书：【证书颁发机构 / 证书路径 / 到期日占位】，TLS 1.2+，配置自动续期与到期前 30 天告警；HTTP 80 仅用于 ACME 校验与 301 跳转 HTTPS。
-- [ ] **防火墙/云安全组仅放行 80/443**；**严禁对公网开放 3306（MySQL）、6379（Redis）、8080（后端直连）、9000（对象存储管理口）、/actuator 全量端点**。MySQL/Redis 仅置于 Docker 内网并绑定 `127.0.0.1`，管理端口如需调试走堡垒机/SSH 隧道并审批留痕。
+- [ ] **防火墙/云安全组仅放行 80/443**；**严禁对公网开放 3306（MySQL）、6379（Redis）、8080（后端直连）、9000（对象存储管理口）、/actuator 全量端点**。MySQL/Redis 不发布宿主机端口，仅置于 Docker 内部 bridge 网络可达；管理端口调试走堡垒机/SSH 隧道并审批留痕。
 - [ ] Nginx 反代：`deploy/nginx/nginx.conf` 强制 443 HTTPS（TLS 1.2/1.3，HTTP 80 仅 ACME 校验与 301）；`/api/` → 后端 8080 并传递 `X-Forwarded-*`（后端 `server.forward-headers-strategy=framework`）；`client_max_body_size 15m`（大于后端 `max-request-size=12MB`）；`/api/v1/auth/` 限流 `5r/m`、`/api/v1/files/upload` 限流 `1r/s`；`/actuator/health` 仅内网/容器健康检查访问。
 - [ ] 支付回调公网可达且为 HTTPS：`【微信支付结果通知 URL】`、`【微信退款结果通知 URL】`、`【支付宝异步通知 URL】`，已在对应商户平台配置并放通 Nginx 与防火墙；回调接口免 Sa-Token 登录但有签名/验签防重放。
 - [ ] **时区与时间同步**：全部主机启用 NTP 同步至 `Asia/Shanghai`；JVM 设置 `-Duser.timezone=Asia/Shanghai`；MySQL 连接初始化 `SET time_zone = '+08:00'`（`application.yml` 已配置 `connection-init-sql`）；Docker 容器 `TZ=Asia/Shanghai`。逾期判定统一用数据库 `CURDATE()`，打卡水印统一用后端服务器时间，禁止依赖客户端时间。

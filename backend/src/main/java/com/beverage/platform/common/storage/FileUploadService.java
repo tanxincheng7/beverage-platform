@@ -81,19 +81,29 @@ public class FileUploadService {
         enforceDailyQuota(userId, dateDir);
         String filename = UUID.randomUUID().toString().replace("-", "") + detectedExtension;
         String key = scene.prefix() + dateDir + "/" + filename;
-        String storedKey = objectStorage.putObject(key, bytes, mime);
+        String storedKey;
+        try {
+            storedKey = objectStorage.putObject(key, bytes, mime);
+        } catch (RuntimeException e) {
+            // 存储失败回滚本次配额计数，避免用户因平台故障损失当日上传次数
+            rollbackQuota(userId, dateDir);
+            throw e;
+        }
         return new FileUploadVo(storedKey);
     }
 
-    /** 单用户每日上传次数配额（Redis INCR + 2 天 TTL，默认 200 次/日，可配 app.upload.daily-limit） */
+    /**
+     * 单用户每日上传次数配额（Redis INCR + 2 天 TTL，默认 200 次/日，可配 app.upload.daily-limit）。
+     * dailyLimit <= 0 表示不启用配额限制（用于运维显式关闭）。
+     */
     private void enforceDailyQuota(Long userId, String dateDir) {
         if (userId == null) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "无法识别当前登录用户");
         }
         if (dailyLimit <= 0) {
-            throw new BizException(CommonErrorCode.RATE_LIMITED, "今日上传次数已达上限，请明日再试");
+            return;
         }
-        String quotaKey = DAILY_QUOTA_KEY_PREFIX + userId + ":" + dateDir;
+        String quotaKey = quotaKey(userId, dateDir);
         Long used = stringRedisTemplate.opsForValue().increment(quotaKey);
         if (used != null && used == 1L) {
             stringRedisTemplate.expire(quotaKey, QUOTA_TTL);
@@ -101,6 +111,21 @@ public class FileUploadService {
         if (used == null || used > dailyLimit) {
             throw new BizException(CommonErrorCode.RATE_LIMITED, "今日上传次数已达上限，请明日再试");
         }
+    }
+
+    private void rollbackQuota(Long userId, String dateDir) {
+        if (dailyLimit <= 0 || userId == null) {
+            return;
+        }
+        String quotaKey = quotaKey(userId, dateDir);
+        Long remaining = stringRedisTemplate.opsForValue().decrement(quotaKey);
+        if (remaining == null || remaining <= 0) {
+            stringRedisTemplate.delete(quotaKey);
+        }
+    }
+
+    private static String quotaKey(Long userId, String dateDir) {
+        return DAILY_QUOTA_KEY_PREFIX + userId + ":" + dateDir;
     }
 
     private static FileUploadScene parseScene(String raw) {

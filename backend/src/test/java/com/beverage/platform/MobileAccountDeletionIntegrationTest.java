@@ -122,30 +122,52 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
     }
 
     @Test
-    void blocksOwnerWithUnsettledCreditBillUntilStoreDisabled() throws Exception {
-        String phone = "13900009183";
-        String token = seedOwner(9183L, phone, 9301L);
-        seedBill(9801L, 990001L, 9301L, "2027-01", LocalDate.now().plusDays(10),
-                "100.00", "0.00", "100.00", "WAIT_REPAYMENT");
-
-        // 在营门店 OWNER 一律拦截，提示先移交主账号或停用门店
+    void blocksActiveStoreOwnerUntilStoreDisabled() throws Exception {
+        String token = seedOwner(9189L, "13900009189", 9301L);
         HttpResponse<String> blocked = deleteAccount(token, "DELETE");
         assertEquals(409, blocked.statusCode(), blocked.body());
         assertEquals("COMMON_409_001", parse(blocked.body()).path("code").asText());
         assertTrue(blocked.body().contains(OWNER_BLOCK_MESSAGE), blocked.body());
         assertEquals("ENABLED", jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_user WHERE id = 9189", String.class));
+
+        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
+        assertEquals(200, deleteAccount(token, "DELETE").statusCode());
+        assertEquals("DELETED", jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_user WHERE id = 9189", String.class));
+    }
+
+    @Test
+    void blocksOwnerWithUnsettledCreditBillUntilSettled() throws Exception {
+        String phone = "13900009183";
+        String token = seedOwner(9183L, phone, 9301L);
+        // 主账号 owner_user_id 已移交他人，但成员关系仍为 OWNER：继续验证账单阻断分支
+        createUser(9681L, "13900009681", "门店主账号9681", null);
+        jdbcTemplate.update("UPDATE biz_store SET owner_user_id = 9681 WHERE id = 9301");
+        seedBill(9801L, 990001L, 9301L, "2027-01", LocalDate.now().plusDays(10),
+                "100.00", "0.00", "100.00", "WAIT_REPAYMENT");
+
+        HttpResponse<String> blocked = deleteAccount(token, "DELETE");
+        assertEquals(409, blocked.statusCode(), blocked.body());
+        assertEquals("COMMON_409_001", parse(blocked.body()).path("code").asText());
+        assertTrue(blocked.body().contains("未结清赊销账单"), blocked.body());
+        assertEquals("ENABLED", jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = 9183", String.class));
 
-        // 管理员停用门店后允许注销
-        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
+        jdbcTemplate.update("UPDATE biz_credit_bill SET status = 'PART_PAID' WHERE id = 9801");
+        assertEquals(409, deleteAccount(token, "DELETE").statusCode());
+
+        jdbcTemplate.update("UPDATE biz_credit_bill SET status = 'SETTLED' WHERE id = 9801");
         assertEquals(200, deleteAccount(token, "DELETE").statusCode());
         assertEquals("DELETED", jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = 9183", String.class));
     }
 
     @Test
-    void blocksOwnerWithUnfinishedOrdersUntilStoreDisabled() throws Exception {
+    void blocksOwnerWithUnfinishedOrdersUntilAllTerminal() throws Exception {
         String token = seedOwner(9184L, "13900009184", 9301L);
+        createUser(9681L, "13900009681", "门店主账号9681", null);
+        jdbcTemplate.update("UPDATE biz_store SET owner_user_id = 9681 WHERE id = 9301");
         seedBizOrder(9702L, "ORD-DEL-OPEN", 9301L, "IT-店铺9301", 9184L, "WAIT_PAY", "CASH",
                 "OFFLINE_TRANSFER", null, "李四", "13800002222", "10.00", "0.00", "10.00", "0.00", "0.00",
                 "未完结订单", LocalDateTime.of(2027, 1, 1, 10, 0, 0), null);
@@ -156,21 +178,20 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
             HttpResponse<String> blocked = deleteAccount(token, "DELETE");
             assertEquals(409, blocked.statusCode(), status + " -> " + blocked.body());
             assertEquals("COMMON_409_001", parse(blocked.body()).path("code").asText());
-            assertTrue(blocked.body().contains(OWNER_BLOCK_MESSAGE), blocked.body());
+            assertTrue(blocked.body().contains("未完结订单"), blocked.body());
         }
         assertEquals("ENABLED", jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = 9184", String.class));
 
         jdbcTemplate.update("UPDATE biz_order SET status = 'COMPLETED' WHERE id = 9702");
-        // 门店仍在营业时仍拦截
-        assertEquals(409, deleteAccount(token, "DELETE").statusCode());
-        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
         assertEquals(200, deleteAccount(token, "DELETE").statusCode());
     }
 
     @Test
-    void blocksOwnerWithInflightReturnUntilStoreDisabled() throws Exception {
+    void blocksOwnerWithInflightReturnUntilCompleted() throws Exception {
         String token = seedOwner(9185L, "13900009185", 9301L);
+        createUser(9681L, "13900009681", "门店主账号9681", null);
+        jdbcTemplate.update("UPDATE biz_store SET owner_user_id = 9681 WHERE id = 9301");
         seedBizOrder(9703L, "ORD-DEL-RET", 9301L, "IT-店铺9301", 9185L, "COMPLETED", "CASH",
                 "OFFLINE_TRANSFER", null, "王五", "13800003333", "10.00", "0.00", "10.00", "10.00", "0.00",
                 "售后订单", LocalDateTime.of(2027, 1, 1, 10, 0, 0), LocalDateTime.of(2027, 1, 1, 12, 0, 0));
@@ -183,10 +204,9 @@ class MobileAccountDeletionIntegrationTest extends SfaInvoiceExportTestSupport {
             jdbcTemplate.update("UPDATE biz_return_order SET status = ? WHERE id = 9601", status);
             HttpResponse<String> blocked = deleteAccount(token, "DELETE");
             assertEquals(409, blocked.statusCode(), status + " -> " + blocked.body());
-            assertTrue(blocked.body().contains(OWNER_BLOCK_MESSAGE), blocked.body());
+            assertTrue(blocked.body().contains("在途售后单"), blocked.body());
         }
         jdbcTemplate.update("UPDATE biz_return_order SET status = 'COMPLETED' WHERE id = 9601");
-        jdbcTemplate.update("UPDATE biz_store SET status = 'DISABLED' WHERE id = 9301");
         assertEquals(200, deleteAccount(token, "DELETE").statusCode());
     }
 
