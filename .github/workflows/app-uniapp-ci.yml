@@ -46,3 +46,6 @@ jobs:
 
       - name: Build mp-weixin
         run: pnpm build:mp-weixin
+
+      - name: Build h5
+        run: pnpm build:h5

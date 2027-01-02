@@ -21,3 +21,6 @@ export const API_BASE_URL: string = resolveApiBaseUrl()
 
 /** 隐私政策版本：协议正文更新时递增，用于重新征得同意 */
 export const PRIVACY_VERSION = '1.0'
+
+/** 平台客服/业务员联系电话：由构建环境变量注入占位号码，严禁在源码中硬编码真实手机号 */
+export const SERVICE_PHONE: string = (import.meta.env.VITE_SERVICE_PHONE || '').trim()

@@ -94,3 +94,26 @@ export interface StoreUpdateRequest {
   storefrontUrl?: string
   licenseUrl?: string
 }
+
+export interface MemberVo {
+  id: Id
+  storeId: Id
+  userId: Id
+  phone: string
+  nickname: string | null
+  memberRole: string
+  permissions: string[]
+  status: string
+  isDefault: boolean
+  createTime: string | null
+}
+
+export interface MemberCreateRequest {
+  phone: string
+  permissions?: string[]
+}
+
+export interface MemberUpdateRequest {
+  status?: string
+  permissions?: string[]
+}

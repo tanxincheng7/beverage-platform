@@ -5,8 +5,9 @@ import { applyStore, getStoreDetail, updateStore } from '@/api/customer'
 import type { StoreApplyRequest, StoreUpdateRequest } from '@/types/auth'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
-import { COORDINATE_SYSTEM, STORE_AUTH_STATUS } from '@/constants/enums'
+import { COORDINATE_SYSTEM, STORE_AUTH_STATUS, UPLOAD_SCENE } from '@/constants/enums'
 import { pickLocalImage, requestGcj02Location } from '@/utils/platform'
+import { uploadImage } from '@/utils/upload'
 import { CITIES, PROVINCES } from '@/utils/regions'
 import StatusBadge from '@/components/StatusBadge.vue'
 import PrivacyGate from '@/components/PrivacyGate.vue'
@@ -17,6 +18,7 @@ const cart = useCartStore()
 const loading = ref(true)
 const submitting = ref(false)
 const locating = ref(false)
+const uploadingKind = ref<'' | 'storefront' | 'license'>('')
 const existingMode = ref(false)
 const existingStoreId = ref('')
 const initialized = ref(false)
@@ -70,18 +72,29 @@ async function openStoreImage(kind: 'storefront' | 'license'): Promise<void> {
     uni.showToast({ title: '仅门店主账号（OWNER）可修改门店资料', icon: 'none' })
     return
   }
+  if (uploadingKind.value) {
+    return
+  }
+  uploadingKind.value = kind
   try {
     const picked = await pickLocalImage()
+    // 选择后立即调用受控上传接口（scene=STORE_CERT），成功后将对象 key 回填表单
+    const uploaded = await uploadImage(UPLOAD_SCENE.STORE_CERT, picked.tempFilePath)
     if (kind === 'storefront') {
       storefrontLocal.value = picked.tempFilePath
+      form.storefrontUrl = uploaded.key
     } else {
       licenseLocal.value = picked.tempFilePath
+      form.licenseUrl = uploaded.key
     }
+    uni.showToast({ title: '图片上传成功', icon: 'none' })
   } catch (err) {
-    const message = err instanceof Error ? err.message : '选择图片失败'
+    const message = err instanceof Error ? err.message : '上传图片失败'
     if (!/cancel/i.test(message)) {
       uni.showToast({ title: message, icon: 'none' })
     }
+  } finally {
+    uploadingKind.value = ''
   }
 }
 
@@ -416,7 +429,7 @@ async function handleSubmit(): Promise<void> {
       <view class="card register-card">
         <view class="register-section-title">门店资质图片</view>
         <view class="register-upload-hint">
-          后端暂未提供门店端通用图片上传接口：下方“选择图片”仅本地预览，不会伪造远程 URL；如需随申请提交图片，请填写已有图片 URL 或对象 key（可选），或由平台审核时补充采集。
+          门头照与营业执照将直接调用受控图片上传接口（scene=STORE_CERT，支持 JPEG/PNG/WEBP，单张不超过 5MB）；上传成功后自动回填对象 key，随门店资料提交。
         </view>
 
         <view class="register-image-row">
@@ -436,14 +449,14 @@ async function handleSubmit(): Promise<void> {
                 mode="aspectFill"
               />
               <view v-else class="register-image-box__placeholder">
-                <text>{{ storefrontLocal || form.storefrontUrl ? '已填写图片地址' : '点击选择图片（本地预览）' }}</text>
+                <text>{{ uploadingKind === 'storefront' ? '上传中…' : storefrontLocal || form.storefrontUrl ? '已上传（可点击重新上传）' : '点击拍照或选择门头照' }}</text>
               </view>
             </view>
             <input
               v-model="form.storefrontUrl"
               class="register-field__input register-image-box__input"
               maxlength="255"
-              placeholder="门头照 URL / 对象 key（可选）"
+              placeholder="门头照对象 key（上传后自动回填）"
               :disabled="!canEdit"
             />
           </view>
@@ -464,14 +477,14 @@ async function handleSubmit(): Promise<void> {
                 mode="aspectFill"
               />
               <view v-else class="register-image-box__placeholder">
-                <text>{{ licenseLocal || form.licenseUrl ? '已填写图片地址' : '点击选择图片（本地预览）' }}</text>
+                <text>{{ uploadingKind === 'license' ? '上传中…' : licenseLocal || form.licenseUrl ? '已上传（可点击重新上传）' : '点击拍照或选择营业执照' }}</text>
               </view>
             </view>
             <input
               v-model="form.licenseUrl"
               class="register-field__input register-image-box__input"
               maxlength="255"
-              placeholder="营业执照 URL / 对象 key（可选）"
+              placeholder="营业执照对象 key（上传后自动回填）"
               :disabled="!canEdit"
             />
           </view>

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
-import { createStoreOrder } from '@/api/order'
+import { createStoreOrder, previewFreight } from '@/api/order'
 import { quoteProducts } from '@/api/product'
 import { getStoreCreditAccount } from '@/api/credit'
 import type { CartItemVo } from '@/types/cart'
 import type { CreditAccountVo } from '@/types/credit'
 import type { DeliveryType, OrderCreateRequest, PayChannel } from '@/types/order'
 import type { PriceQuoteSnapshot, QuoteResultVo } from '@/types/product'
+import type { FreightPreviewVo } from '@/types/payment'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import {
@@ -39,6 +40,10 @@ const quoteLoading = ref(false)
 const quote = ref<QuoteResultVo | null>(null)
 const quoteError = ref('')
 const expanded = ref(false)
+const freightLoading = ref(false)
+const freightPreview = ref<FreightPreviewVo | null>(null)
+const freightError = ref('')
+let freightSeq = 0
 
 const deliveryType = ref<DeliveryType>(DELIVERY_TYPE.OWN_DELIVERY)
 const payChannel = ref<PayChannel>(defaultPayChannel())
@@ -75,7 +80,9 @@ const isVerified = computed(() => auth.storeContext?.storeAuthStatus === STORE_A
 
 const storeName = computed(() => auth.currentStore?.storeName || '当前门店')
 
-const payableAmount = computed(() => quote.value?.totalAmount ?? '0.00')
+const payableAmount = computed(() => freightPreview.value?.totalAmount ?? quote.value?.totalAmount ?? '0.00')
+
+const freightAmount = computed(() => freightPreview.value?.freightAmount ?? '0.00')
 
 interface OrderLine {
   key: string
@@ -189,13 +196,11 @@ const creditEval = computed<CreditEvaluation>(() => {
       reason: '可用额度不足以支付本单，请调整数量或选择现结'
     }
   }
-  // 后端缺口：当前 OrderController 仅提供现结自助下单（POST /api/v1/store/orders），
-  // 无门店自助赊销下单接口；为保证不伪造成功、不产生账实不符，赊销卡如实禁用并提示。
   return {
-    eligible: false,
-    badge: '暂未开放',
-    badgeClass: 'badge-wait',
-    reason: '后端暂未提供门店自助赊销下单接口（可由业务员代下单后由店主确认），当前请选择现结'
+    eligible: true,
+    badge: '可用',
+    badgeClass: 'badge-done',
+    reason: '授信账户正常且额度充足，提交后由后端冻结额度并进入待配货（月结账单次月 15 日到期）'
   }
 })
 
@@ -293,7 +298,7 @@ const submitDisabled = computed(
     !quote.value ||
     Boolean(quoteError.value) ||
     cart.items.length === 0 ||
-    settlement.value !== SETTLEMENT_TYPE.CASH
+    freightLoading.value
 )
 
 function toPayloadItems(list: CartItemVo[]): Array<{ skuId: string; qty: number }> {
@@ -304,22 +309,58 @@ async function fetchQuote(): Promise<void> {
   quoteError.value = ''
   if (!isVerified.value) {
     quote.value = null
+    freightPreview.value = null
     quoteError.value = '门店认证未通过，暂无法查看批发价与下单（400 STORE_400_001）'
     return
   }
   if (cart.items.length === 0) {
     quote.value = null
+    freightPreview.value = null
     quoteError.value = '购物车为空，请先选购商品'
     return
   }
   quoteLoading.value = true
   try {
     quote.value = await quoteProducts({ items: toPayloadItems(cart.items) }, true)
+    await fetchFreightPreview()
   } catch (err) {
     quote.value = null
+    freightPreview.value = null
     quoteError.value = err instanceof Error ? err.message : '报价校验失败'
   } finally {
     quoteLoading.value = false
+  }
+}
+
+async function fetchFreightPreview(): Promise<void> {
+  freightError.value = ''
+  if (!isVerified.value || !quote.value || quote.value.items.length === 0) {
+    freightPreview.value = null
+    return
+  }
+  const seq = freightSeq + 1
+  freightSeq = seq
+  freightLoading.value = true
+  try {
+    const preview = await previewFreight(
+      {
+        items: quote.value.items.map((item) => ({ skuId: item.skuId, qty: item.qty })),
+        deliveryType: deliveryType.value
+      },
+      true
+    )
+    if (seq === freightSeq) {
+      freightPreview.value = preview
+    }
+  } catch (err) {
+    if (seq === freightSeq) {
+      freightPreview.value = null
+      freightError.value = err instanceof Error ? err.message : '运费试算失败'
+    }
+  } finally {
+    if (seq === freightSeq) {
+      freightLoading.value = false
+    }
   }
 }
 
@@ -379,7 +420,11 @@ function handlePrivacyAccepted(): void {
 }
 
 function selectDelivery(value: DeliveryType): void {
+  if (deliveryType.value === value) {
+    return
+  }
   deliveryType.value = value
+  void fetchFreightPreview()
 }
 
 function selectPayChannel(value: PayChannel): void {
@@ -418,7 +463,7 @@ async function submitOrder(): Promise<void> {
     uni.showToast({ title: '门店未认证，无法提交订单', icon: 'none' })
     return
   }
-  if (settlement.value === SETTLEMENT_TYPE.CREDIT) {
+  if (settlement.value === SETTLEMENT_TYPE.CREDIT && !creditEval.value.eligible) {
     uni.showToast({ title: creditEval.value.reason, icon: 'none' })
     return
   }
@@ -430,31 +475,37 @@ async function submitOrder(): Promise<void> {
     uni.showToast({ title: '请完善收货人、联系电话与收货地址', icon: 'none' })
     return
   }
-  if (!payChannelOptions.value.some((option) => option.value === payChannel.value)) {
+  if (settlement.value === SETTLEMENT_TYPE.CASH && !payChannelOptions.value.some((option) => option.value === payChannel.value)) {
     uni.showToast({ title: '当前端不支持所选支付渠道，请重新选择', icon: 'none' })
     return
   }
   const payload: OrderCreateRequest = {
     items: quote.value.items.map((item) => ({ skuId: item.skuId, qty: item.qty })),
     deliveryType: deliveryType.value,
-    payChannel: payChannel.value,
-    expectedPayableAmount: quote.value.totalAmount,
+    settlementType: settlement.value,
+    expectedPayableAmount: payableAmount.value,
     receiverName: receiverForm.receiverName.trim(),
     receiverPhone: receiverForm.receiverPhone.trim(),
     receiverAddress: receiverForm.receiverAddress.trim(),
     remark: receiverForm.remark.trim() || undefined
   }
+  if (settlement.value === SETTLEMENT_TYPE.CASH) {
+    payload.payChannel = payChannel.value
+  }
   submitting.value = true
   try {
     const order = await createStoreOrder(payload, true)
     cart.reset()
+    const isCredit = settlement.value === SETTLEMENT_TYPE.CREDIT
     uni.showModal({
       title: '下单成功',
-      content: `订单号 ${order.orderNo}\n应付金额 ¥${order.totalAmount}，订单状态：待付款。\n订单列表与支付将在 Task 3.2b 接入。`,
+      content: isCredit
+        ? `订单号 ${order.orderNo}\n应付金额 ¥${order.totalAmount}，赊销订单已冻结额度并进入待配货。`
+        : `订单号 ${order.orderNo}\n应付金额 ¥${order.totalAmount}，请尽快完成支付。`,
       showCancel: false,
-      confirmText: '我知道了',
+      confirmText: '查看订单',
       success: () => {
-        uni.switchTab({ url: '/pages/order/list' })
+        uni.redirectTo({ url: `/subpkg-biz/order-detail?id=${encodeURIComponent(String(order.id))}` })
       }
     })
   } catch (err) {
@@ -500,6 +551,7 @@ function acceptNewPrice(): void {
     conflictVisible.value = false
     uni.showToast({ title: '已按新价格更新，请确认后重新提交', icon: 'none' })
     void cart.fetchCart(true)
+    void fetchFreightPreview()
     return
   }
   // 商品已变化（库存不足/下架）：不伪造新价格，关闭弹窗并回到购物车调整
@@ -537,7 +589,7 @@ function goCart(): void {
 }
 
 function goRegister(): void {
-  uni.navigateTo({ url: '/pages/store/register' })
+  uni.navigateTo({ url: '/subpkg-store/register' })
 }
 
 function goHome(): void {
@@ -655,7 +707,7 @@ function goHome(): void {
             </view>
             <view class="confirm-summary__row">
               <text class="confirm-summary__label">运费</text>
-              <text class="confirm-summary__value num">¥0.00</text>
+              <text class="confirm-summary__value num">{{ freightLoading ? '试算中…' : `¥${freightAmount}` }}</text>
             </view>
             <view class="confirm-summary__row">
               <text class="confirm-summary__label">优惠</text>
@@ -666,7 +718,12 @@ function goHome(): void {
               <text class="confirm-summary__total num">¥{{ payableAmount }}</text>
             </view>
             <view class="confirm-summary__hint">
-              以上单价、赠品与应付金额均由后端报价接口实时重算；运费提交时由后端按配送方式与运费模板复核。
+              以上单价、赠品与应付金额均由后端报价接口实时重算；运费由运费试算接口按当前配送方式实时计算{{
+                deliveryType === DELIVERY_TYPE.STORE_PICKUP ? '（到仓自提固定 0.00）' : ''
+              }}，提交时由后端复核。
+            </view>
+            <view v-if="freightError" class="confirm-summary__hint confirm-summary__hint--danger">
+              运费试算失败：{{ freightError }}（当前按商品合计展示，提交时以实际试算路径重试）
             </view>
           </view>
         </view>
@@ -716,7 +773,14 @@ function goHome(): void {
           </view>
         </view>
 
-        <view class="settle-card settle-card--credit" :class="{ 'is-disabled': !creditEval.eligible }" @tap="handleCreditClick">
+        <view
+          class="settle-card settle-card--credit"
+          :class="{
+            'is-disabled': !creditEval.eligible,
+            'is-selected': settlement === SETTLEMENT_TYPE.CREDIT && creditEval.eligible
+          }"
+          @tap="handleCreditClick"
+        >
           <view class="settle-card__top">
             <view class="settle-radio" :class="{ 'is-checked': settlement === SETTLEMENT_TYPE.CREDIT }">
               <text v-if="settlement === SETTLEMENT_TYPE.CREDIT" class="settle-radio__tick">✓</text>
@@ -766,7 +830,7 @@ function goHome(): void {
         :class="{ 'is-disabled': submitDisabled }"
         @tap="submitOrder"
       >
-        <text>{{ submitting ? '提交中…' : '提交订单' }}</text>
+        <text>{{ submitting ? '提交中…' : settlement === SETTLEMENT_TYPE.CREDIT ? '提交赊销订单' : '提交订单' }}</text>
       </view>
     </view>
 
@@ -1619,5 +1683,8 @@ function goHome(): void {
   background: $brand-600;
   color: $gray-0;
   box-shadow: $shadow-brand;
+}
+.confirm-summary__hint--danger {
+  color: $danger-700;
 }
 </style>

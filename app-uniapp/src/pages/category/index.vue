@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
-import { listStoreProducts } from '@/api/product'
+import { listStoreCategories, listStoreProducts } from '@/api/product'
 import type { Id } from '@/types/api'
-import type { StoreSkuVo } from '@/types/product'
+import type { CategoryVo, StoreSkuVo } from '@/types/product'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import { getStatusBarHeight } from '@/utils/platform'
@@ -18,7 +18,7 @@ const statusBarHeight = getStatusBarHeight()
 
 const keyword = ref('')
 const selectedCategory = ref<string>('ALL')
-const categories = ref<string[]>([])
+const categories = ref<CategoryVo[]>([])
 const products = ref<StoreSkuVo[]>([])
 const loading = ref(false)
 const initialized = ref(false)
@@ -67,17 +67,9 @@ async function fetchProducts(): Promise<void> {
 
 async function loadCategories(): Promise<void> {
   try {
-    const all = await listStoreProducts()
-    const ids: string[] = []
-    all.forEach((sku) => {
-      const id = String(sku.categoryId)
-      if (id && !ids.includes(id)) {
-        ids.push(id)
-      }
-    })
-    categories.value = ids
+    categories.value = await listStoreCategories()
   } catch {
-    // 分类加载失败时仍允许搜索与“全部”列表
+    categories.value = []
   }
 }
 
@@ -164,7 +156,7 @@ function goCart(): void {
 }
 
 function goRegister(): void {
-  uni.navigateTo({ url: '/pages/store/register' })
+  uni.navigateTo({ url: '/subpkg-store/register' })
 }
 
 function goHome(): void {
@@ -218,13 +210,13 @@ function goHome(): void {
           <text class="category-side__text">全部</text>
         </view>
         <view
-          v-for="categoryId in categories"
-          :key="categoryId"
+          v-for="category in categories"
+          :key="String(category.id)"
           class="category-side__item"
-          :class="{ 'is-active': selectedCategory === categoryId }"
-          @tap="selectCategory(categoryId)"
+          :class="{ 'is-active': selectedCategory === String(category.id) }"
+          @tap="selectCategory(String(category.id))"
         >
-          <text class="category-side__text category-side__text--wrap">分类 {{ categoryId }}</text>
+          <text class="category-side__text category-side__text--wrap">{{ category.name }}</text>
         </view>
       </scroll-view>
 
