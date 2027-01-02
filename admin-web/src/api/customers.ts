@@ -4,6 +4,7 @@ import type {
   AssignSalesmanPayload,
   HandoverPayload,
   HandoverResultVo,
+  SalesmanOptionVo,
   StoreAuditPayload,
   StoreDetailVo,
   StoreListQuery
@@ -46,4 +47,9 @@ export function assignSalesman(storeId: Id, payload: AssignSalesmanPayload): Pro
 /** POST /api/v1/admin/customers/handover（SUPER_ADMIN / SALES_MANAGER） */
 export function handoverStores(payload: HandoverPayload): Promise<HandoverResultVo> {
   return post<HandoverResultVo>('/v1/admin/customers/handover', payload)
+}
+
+/** GET /api/v1/admin/customers/salesmen 启用业务员下拉选项（手机号脱敏） */
+export function listSalesmen(): Promise<SalesmanOptionVo[]> {
+  return get<SalesmanOptionVo[]>('/v1/admin/customers/salesmen')
 }

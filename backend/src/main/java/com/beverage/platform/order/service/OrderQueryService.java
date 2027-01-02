@@ -1,13 +1,20 @@
 package com.beverage.platform.order.service;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.beverage.platform.common.api.PageResultVo;
+import com.beverage.platform.common.enums.DeliveryType;
+import com.beverage.platform.common.enums.OrderSource;
 import com.beverage.platform.common.enums.OrderStatus;
+import com.beverage.platform.common.enums.SettlementType;
 import com.beverage.platform.common.exception.BizException;
 import com.beverage.platform.common.exception.CommonErrorCode;
+import com.beverage.platform.common.util.PageUtils;
+import com.beverage.platform.order.dto.AdminOrderSummaryVo;
 import com.beverage.platform.order.dto.OrderDetailVo;
 import com.beverage.platform.order.dto.OrderItemVo;
 import com.beverage.platform.order.dto.OrderSummaryVo;
@@ -55,6 +62,82 @@ public class OrderQueryService {
 
     public OrderDetailVo detailById(Long orderId) {
         return detail(requireOrder(orderId));
+    }
+
+    /** 后台订单分页列表（只读；手机号脱敏，按 id 倒序展示最新订单） */
+    public PageResultVo<AdminOrderSummaryVo> pageAdminOrders(String orderNo, Long storeId, String status,
+                                                             String deliveryType, String settlementType,
+                                                             Boolean isProxyOrder, LocalDateTime startTime,
+                                                             LocalDateTime endTime, Integer page, Integer size) {
+        if (startTime != null && endTime != null && startTime.isAfter(endTime)) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "开始时间不得晚于结束时间");
+        }
+        String statusValue = parseEnum(OrderStatus.values(), status, "status");
+        String deliveryTypeValue = parseEnum(DeliveryType.values(), deliveryType, "deliveryType");
+        String settlementTypeValue = parseEnum(SettlementType.values(), settlementType, "settlementType");
+        int p = PageUtils.normalizePage(page);
+        int s = PageUtils.normalizeSize(size);
+        LambdaQueryWrapper<Order> wrapper = adminOrderWrapper(orderNo, storeId, statusValue, deliveryTypeValue,
+                settlementTypeValue, isProxyOrder, startTime, endTime);
+        Long total = orderMapper.selectCount(wrapper);
+        List<Order> rows = orderMapper.selectList(wrapper
+                .orderByDesc(Order::getCreateTime)
+                .orderByDesc(Order::getId)
+                .last("LIMIT " + PageUtils.offset(p, s) + "," + s));
+        return new PageResultVo<>(rows.stream().map(AdminOrderSummaryVo::from).toList(),
+                total == null ? 0 : total, p, s);
+    }
+
+    private LambdaQueryWrapper<Order> adminOrderWrapper(String orderNo, Long storeId, String status,
+                                                        String deliveryType, String settlementType,
+                                                        Boolean isProxyOrder, LocalDateTime startTime,
+                                                        LocalDateTime endTime) {
+        LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<>();
+        if (orderNo != null && !orderNo.isBlank()) {
+            wrapper.like(Order::getOrderNo, escapeLike(orderNo.trim()));
+        }
+        if (storeId != null) {
+            wrapper.eq(Order::getStoreId, storeId);
+        }
+        if (status != null) {
+            wrapper.eq(Order::getStatus, status);
+        }
+        if (deliveryType != null) {
+            wrapper.eq(Order::getDeliveryType, deliveryType);
+        }
+        if (settlementType != null) {
+            wrapper.eq(Order::getSettlementType, settlementType);
+        }
+        if (Boolean.TRUE.equals(isProxyOrder)) {
+            wrapper.eq(Order::getSource, OrderSource.ASSISTED.name());
+        } else if (Boolean.FALSE.equals(isProxyOrder)) {
+            wrapper.ne(Order::getSource, OrderSource.ASSISTED.name());
+        }
+        if (startTime != null) {
+            wrapper.ge(Order::getCreateTime, startTime);
+        }
+        if (endTime != null) {
+            wrapper.le(Order::getCreateTime, endTime);
+        }
+        return wrapper;
+    }
+
+    /** 转义 LIKE 通配符，避免 orderNo 中的 % / _ / \ 被当作通配模式放大查询范围 */
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static <E extends Enum<E>> String parseEnum(E[] values, String raw, String field) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        for (E value : values) {
+            if (value.name().equals(trimmed)) {
+                return trimmed;
+            }
+        }
+        throw new BizException(CommonErrorCode.BAD_REQUEST, field + " 不合法");
     }
 
     /** 门店端订单列表（按当前门店过滤，防 IDOR） */

@@ -1,16 +1,20 @@
 package com.beverage.platform.payment.controller;
 
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.beverage.platform.common.api.ApiResult;
+import com.beverage.platform.common.api.PageResultVo;
 import com.beverage.platform.payment.dto.OfflineApproveRequest;
 import com.beverage.platform.payment.dto.OfflineRejectRequest;
 import com.beverage.platform.payment.dto.PaymentRecordVo;
 import com.beverage.platform.payment.service.OfflineTransferService;
+import com.beverage.platform.payment.service.PaymentQueryService;
 
 import cn.dev33.satoken.annotation.SaCheckRole;
 import cn.dev33.satoken.annotation.SaMode;
@@ -25,9 +29,24 @@ import jakarta.validation.Valid;
 public class AdminPaymentController {
 
     private final OfflineTransferService offlineTransferService;
+    private final PaymentQueryService paymentQueryService;
 
-    public AdminPaymentController(OfflineTransferService offlineTransferService) {
+    public AdminPaymentController(OfflineTransferService offlineTransferService,
+                                  PaymentQueryService paymentQueryService) {
         this.offlineTransferService = offlineTransferService;
+        this.paymentQueryService = paymentQueryService;
+    }
+
+    @GetMapping("/offline")
+    @SaCheckRole(value = {"SUPER_ADMIN", "FINANCE"}, mode = SaMode.OR)
+    public ApiResult<PageResultVo<PaymentRecordVo>> listOffline(
+            @RequestParam(required = false) String offlineVerifyStatus,
+            @RequestParam(required = false) String orderNo,
+            @RequestParam(required = false) String payNo,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return ApiResult.ok(paymentQueryService.pageOfflinePayments(offlineVerifyStatus, orderNo, payNo,
+                page, size));
     }
 
     @PostMapping("/{id}/offline-approve")

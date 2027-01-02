@@ -1,5 +1,13 @@
 import type { Id } from './api'
 
+export interface OfflinePaymentQuery {
+  offlineVerifyStatus?: string
+  orderNo?: string
+  payNo?: string
+  page?: number
+  size?: number
+}
+
 export interface PaymentRecordVo {
   id: Id
   paymentNo: string

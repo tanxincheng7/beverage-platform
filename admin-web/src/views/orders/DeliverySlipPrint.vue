@@ -128,10 +128,16 @@ onBeforeUnmount(() => {
           <table class="meta-table">
             <tbody>
               <tr>
-                <td class="label">{{ slip.shippedAt ? '发货时间' : '打印时间' }}</td>
-                <td>{{ slip.shippedAt ? text(slip.shippedAt) : text(slip.printedAt) }}</td>
+                <td class="label">下单时间</td>
+                <td>{{ text(slip.createTime) }}</td>
                 <td class="label">配送方式</td>
                 <td>{{ DELIVERY_LABELS[slip.deliveryType ?? ''] ?? text(slip.deliveryType) }}</td>
+              </tr>
+              <tr>
+                <td class="label">{{ slip.shippedAt ? '发货时间' : '打印时间' }}</td>
+                <td>{{ slip.shippedAt ? text(slip.shippedAt) : text(slip.printedAt) }}</td>
+                <td class="label">打印次数</td>
+                <td>{{ slip.printCount }}</td>
               </tr>
               <tr>
                 <td class="label">门店</td>
@@ -429,6 +435,10 @@ onBeforeUnmount(() => {
 
   .delivery-sheet {
     page-break-after: always;
+  }
+
+  .delivery-sheet:last-child {
+    page-break-after: auto;
   }
 
   .delivery-sheet--a4 {

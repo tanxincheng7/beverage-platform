@@ -1,13 +1,19 @@
 package com.beverage.platform.order.controller;
 
+import java.time.LocalDateTime;
+
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.beverage.platform.common.api.ApiResult;
+import com.beverage.platform.common.api.PageResultVo;
+import com.beverage.platform.order.dto.AdminOrderSummaryVo;
 import com.beverage.platform.order.dto.ConfirmDeliveryRequest;
 import com.beverage.platform.order.dto.DeliverySlipVo;
 import com.beverage.platform.order.dto.OrderDetailVo;
@@ -35,6 +41,24 @@ public class AdminOrderController {
                                 OrderFulfillmentService orderFulfillmentService) {
         this.orderQueryService = orderQueryService;
         this.orderFulfillmentService = orderFulfillmentService;
+    }
+
+    @Operation(summary = "后台订单分页列表（手机号脱敏，支持多条件筛选）")
+    @SaCheckRole(value = {"SUPER_ADMIN", "ADMIN", "WAREHOUSE", "FINANCE"}, mode = SaMode.OR)
+    @GetMapping
+    public ApiResult<PageResultVo<AdminOrderSummaryVo>> list(
+            @RequestParam(required = false) String orderNo,
+            @RequestParam(required = false) Long storeId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String deliveryType,
+            @RequestParam(required = false) String settlementType,
+            @RequestParam(required = false) Boolean isProxyOrder,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime startTime,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime endTime,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return ApiResult.ok(orderQueryService.pageAdminOrders(orderNo, storeId, status, deliveryType,
+                settlementType, isProxyOrder, startTime, endTime, page, size));
     }
 
     @Operation(summary = "订单详情（后台角色可看全部）")

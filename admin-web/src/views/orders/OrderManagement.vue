@@ -2,20 +2,105 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Search } from '@element-plus/icons-vue'
-import { confirmDelivery, getAdminOrder, reassignWarehouse, shipOrder, startPicking } from '@/api/orders'
+import { Refresh, Search } from '@element-plus/icons-vue'
+import {
+  confirmDelivery,
+  getAdminOrder,
+  listAdminOrders,
+  reassignWarehouse,
+  shipOrder,
+  startPicking
+} from '@/api/orders'
 import { listWarehouses } from '@/api/warehouse'
-import type { OrderDetailVo, ShipPayload } from '@/types/order'
+import type { AdminOrderSummaryVo, OrderDetailVo, ShipPayload } from '@/types/order'
 import type { WarehouseVo } from '@/types/warehouse'
+import { useAuthStore } from '@/stores/auth'
+import { ROLE } from '@/types/auth'
 import { confirmAction } from '@/utils/confirm'
 import { idText, isValidId, money, text, toPayloadId } from '@/utils/format'
+import { ORDER_STATUS_OPTIONS } from '@/utils/status'
 import StatusBadge from '@/components/StatusBadge.vue'
+import SecureFileLink from '@/components/SecureFileLink.vue'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+/** 订单列表对 FINANCE 只读开放；详情/履约/打印仅 SUPER_ADMIN / ADMIN / WAREHOUSE 可操作 */
+const canOperate = computed(() => auth.hasRole([ROLE.SUPER_ADMIN, ROLE.ADMIN, ROLE.WAREHOUSE]))
 
-const orderIdInput = ref('')
-const loading = ref(false)
+// ==================== 订单分页列表 ====================
+const listLoading = ref(false)
+const orders = ref<AdminOrderSummaryVo[]>([])
+const total = ref(0)
+const page = ref(1)
+const size = ref(10)
+const dateRange = ref<[string, string] | null>(null)
+const filters = reactive({
+  orderNo: '',
+  storeId: '',
+  status: '',
+  deliveryType: '',
+  settlementType: '',
+  isProxyOrder: ''
+})
+
+async function fetchOrders(): Promise<void> {
+  listLoading.value = true
+  try {
+    const query = {
+      orderNo: filters.orderNo.trim() || undefined,
+      storeId: filters.storeId.trim() && isValidId(filters.storeId) ? toPayloadId(filters.storeId) : undefined,
+      status: filters.status || undefined,
+      deliveryType: filters.deliveryType || undefined,
+      settlementType: filters.settlementType || undefined,
+      isProxyOrder:
+        filters.isProxyOrder === 'true' ? true : filters.isProxyOrder === 'false' ? false : undefined,
+      startTime: dateRange.value?.[0] || undefined,
+      endTime: dateRange.value?.[1] || undefined,
+      page: page.value,
+      size: size.value
+    }
+    const result = await listAdminOrders(query)
+    orders.value = result.records
+    total.value = result.total
+  } catch {
+    // 请求层已统一提示
+  } finally {
+    listLoading.value = false
+  }
+}
+
+function handleSearch(): void {
+  page.value = 1
+  void fetchOrders()
+}
+
+function handleReset(): void {
+  filters.orderNo = ''
+  filters.storeId = ''
+  filters.status = ''
+  filters.deliveryType = ''
+  filters.settlementType = ''
+  filters.isProxyOrder = ''
+  dateRange.value = null
+  page.value = 1
+  void fetchOrders()
+}
+
+function handlePageChange(next: number): void {
+  page.value = next
+  void fetchOrders()
+}
+
+function handleSizeChange(next: number): void {
+  size.value = next
+  page.value = 1
+  void fetchOrders()
+}
+
+// ==================== 订单详情与履约 ====================
+const detailVisible = ref(false)
+const detailLoading = ref(false)
 const order = ref<OrderDetailVo | null>(null)
 const warehouses = ref<WarehouseVo[]>([])
 
@@ -34,6 +119,10 @@ const SOURCE_LABELS: Record<string, string> = {
   SELF: '门店自下单',
   ASSISTED: '业务员代下单'
 }
+const SETTLEMENT_LABELS: Record<string, string> = {
+  CASH: '现结',
+  CREDIT: '月结赊销'
+}
 
 async function loadWarehouses(): Promise<void> {
   try {
@@ -43,31 +132,34 @@ async function loadWarehouses(): Promise<void> {
   }
 }
 
-async function queryOrder(idOverride?: string): Promise<void> {
-  const raw = (idOverride ?? orderIdInput.value).trim()
-  if (!raw || !isValidId(raw)) {
-    ElMessage.warning('请输入纯数字订单 ID')
-    return
-  }
-  loading.value = true
+async function loadDetail(id: string | number, syncQuery = true): Promise<void> {
+  detailVisible.value = true
+  detailLoading.value = true
   try {
-    order.value = await getAdminOrder(toPayloadId(raw))
-    orderIdInput.value = raw
-    if (route.query.orderId !== raw) {
-      void router.replace({ query: { ...route.query, orderId: raw } })
+    order.value = await getAdminOrder(toPayloadId(id))
+    if (syncQuery) {
+      void router.replace({ query: { ...route.query, orderId: String(id) } })
     }
   } catch {
     order.value = null
   } finally {
-    loading.value = false
+    detailLoading.value = false
   }
 }
 
-function openPrintSlip(): void {
-  if (!order.value) {
+function openDetail(row: AdminOrderSummaryVo): void {
+  if (!canOperate.value) {
     return
   }
-  const routeData = router.resolve({ name: 'DeliverySlipPrint', params: { orderId: String(order.value.id) } })
+  void loadDetail(row.id)
+}
+
+function openPrintSlip(orderId?: string | number): void {
+  const target = orderId ?? order.value?.id
+  if (!target || !canOperate.value) {
+    return
+  }
+  const routeData = router.resolve({ name: 'DeliverySlipPrint', params: { orderId: String(target) } })
   window.open(routeData.href, '_blank', 'noopener')
 }
 
@@ -90,6 +182,10 @@ function priceTypeLabel(value: string | null): string {
   return PRICE_TYPE_LABELS[value] ?? value
 }
 
+async function refreshAfterAction(): Promise<void> {
+  await fetchOrders()
+}
+
 // ---------- 开始配货 ----------
 async function handleStartPicking(): Promise<void> {
   if (!order.value) return
@@ -99,6 +195,7 @@ async function handleStartPicking(): Promise<void> {
   try {
     order.value = await startPicking(toPayloadId(order.value.id))
     ElMessage.success('已开始配货（PICKING）')
+    await refreshAfterAction()
   } catch {
     // 请求层已提示
   }
@@ -111,6 +208,9 @@ const reassignForm = reactive({ warehouseId: '' })
 
 function openReassign(): void {
   reassignForm.warehouseId = order.value?.warehouseId ? String(order.value.warehouseId) : ''
+  if (warehouses.value.length === 0) {
+    void loadWarehouses()
+  }
   reassignVisible.value = true
 }
 
@@ -129,6 +229,7 @@ async function submitReassign(): Promise<void> {
     order.value = await reassignWarehouse(toPayloadId(order.value.id), toPayloadId(reassignForm.warehouseId))
     ElMessage.success('仓库改派成功')
     reassignVisible.value = false
+    await refreshAfterAction()
   } catch {
     // 请求层已提示
   } finally {
@@ -168,6 +269,7 @@ async function submitShip(): Promise<void> {
     order.value = await shipOrder(toPayloadId(order.value.id), payload)
     ElMessage.success('出库发货成功（SHIPPED）')
     shipVisible.value = false
+    await refreshAfterAction()
   } catch {
     // 请求层已提示
   } finally {
@@ -188,7 +290,7 @@ function openConfirmDelivery(): void {
 async function submitConfirmDelivery(): Promise<void> {
   if (!order.value) return
   if (!deliveryProofUrl.value.trim()) {
-    ElMessage.warning('请填写签收凭证 URL')
+    ElMessage.warning('请填写签收凭证 URL 或对象 key')
     return
   }
   deliverySubmitting.value = true
@@ -196,6 +298,7 @@ async function submitConfirmDelivery(): Promise<void> {
     order.value = await confirmDelivery(toPayloadId(order.value.id), deliveryProofUrl.value.trim())
     ElMessage.success('签收单回传成功，订单已确认送达（RECEIVED）')
     deliveryVisible.value = false
+    await refreshAfterAction()
   } catch {
     // 请求层已提示
   } finally {
@@ -204,11 +307,15 @@ async function submitConfirmDelivery(): Promise<void> {
 }
 
 onMounted(async () => {
-  await loadWarehouses()
+  if (canOperate.value) {
+    await Promise.all([loadWarehouses(), fetchOrders()])
+  } else {
+    // FINANCE 仅可访问订单分页列表，不调用无权限的仓库接口
+    await fetchOrders()
+  }
   const queryId = typeof route.query.orderId === 'string' ? route.query.orderId : ''
-  if (queryId) {
-    orderIdInput.value = queryId
-    await queryOrder(queryId)
+  if (queryId && isValidId(queryId) && canOperate.value) {
+    await loadDetail(queryId, false)
   }
 })
 </script>
@@ -218,115 +325,232 @@ onMounted(async () => {
     <div class="page-header">
       <div>
         <h2 class="page-title">订单与三联送货单</h2>
-        <p class="page-subtitle">后台订单履约：配货、改派仓库、出库发货、自有货车签收与 241mm × 140mm 三联送货单打印</p>
+        <p class="page-subtitle">后台订单分页查询与履约：配货、改派仓库、出库发货、自有货车签收与 241mm × 140mm 三联送货单打印</p>
+      </div>
+      <el-button :icon="Refresh" :loading="listLoading" @click="fetchOrders">刷新列表</el-button>
+    </div>
+
+    <div class="filter-bar">
+      <div class="filter-item">
+        <span class="filter-item__label">订单号</span>
+        <el-input v-model="filters.orderNo" clearable placeholder="订单号（模糊）" maxlength="32" style="width: 170px" @keyup.enter="handleSearch" />
+      </div>
+      <div class="filter-item">
+        <span class="filter-item__label">门店 ID</span>
+        <el-input v-model="filters.storeId" clearable placeholder="纯数字门店 ID" maxlength="32" style="width: 140px" @keyup.enter="handleSearch" />
+      </div>
+      <div class="filter-item">
+        <span class="filter-item__label">订单状态</span>
+        <el-select v-model="filters.status" clearable placeholder="全部" style="width: 140px">
+          <el-option v-for="st in ORDER_STATUS_OPTIONS" :key="st" :label="st" :value="st" />
+        </el-select>
+      </div>
+      <div class="filter-item">
+        <span class="filter-item__label">配送方式</span>
+        <el-select v-model="filters.deliveryType" clearable placeholder="全部" style="width: 150px">
+          <el-option v-for="(label, value) in DELIVERY_LABELS" :key="value" :label="label" :value="value" />
+        </el-select>
+      </div>
+      <div class="filter-item">
+        <span class="filter-item__label">结算方式</span>
+        <el-select v-model="filters.settlementType" clearable placeholder="全部" style="width: 120px">
+          <el-option v-for="(label, value) in SETTLEMENT_LABELS" :key="value" :label="label" :value="value" />
+        </el-select>
+      </div>
+      <div class="filter-item">
+        <span class="filter-item__label">来源</span>
+        <el-select v-model="filters.isProxyOrder" clearable placeholder="全部" style="width: 130px">
+          <el-option label="业务员代下单" value="true" />
+          <el-option label="门店自下单" value="false" />
+        </el-select>
+      </div>
+      <div class="filter-item">
+        <span class="filter-item__label">下单时间</span>
+        <el-date-picker
+          v-model="dateRange"
+          type="datetimerange"
+          range-separator="至"
+          start-placeholder="开始时间"
+          end-placeholder="结束时间"
+          value-format="YYYY-MM-DD HH:mm:ss"
+          style="width: 360px"
+        />
+      </div>
+      <div class="filter-item">
+        <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
+        <el-button @click="handleReset">重置</el-button>
       </div>
     </div>
 
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      class="notice"
-      title="后端当前仅提供 GET /api/v1/admin/orders/{id} 与履约动作接口，未提供后台订单分页列表接口；请按订单 ID 精确查询，不伪造列表数据。"
-    />
+    <el-table v-loading="listLoading" :data="orders" border stripe row-key="id" empty-text="暂无符合条件的订单">
+      <el-table-column label="订单号 / 来源" min-width="190">
+        <template #default="{ row }">
+          <div class="order-no-cell">{{ row.orderNo }}</div>
+          <div class="muted">
+            ID {{ idText(row.id) }} ·
+            <span class="badge" :class="row.proxyOrder ? 'badge--warn' : 'badge--neutral'">
+              {{ SOURCE_LABELS[row.source] ?? row.source }}
+            </span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="门店 / 收货人" min-width="180">
+        <template #default="{ row }">
+          <div class="strong">{{ text(row.storeName) }}</div>
+          <div class="muted">门店 {{ idText(row.storeId) }} · {{ text(row.receiverName) }} {{ text(row.receiverPhoneMasked) }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="110" align="center">
+        <template #default="{ row }"><StatusBadge :status="row.status" /></template>
+      </el-table-column>
+      <el-table-column label="结算 / 配送" min-width="150">
+        <template #default="{ row }">
+          <div>{{ SETTLEMENT_LABELS[row.settlementType] ?? row.settlementType }}</div>
+          <div class="muted">{{ DELIVERY_LABELS[row.deliveryType] ?? row.deliveryType }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="应付 / 已付" width="130" align="right" class-name="col-money">
+        <template #default="{ row }">
+          <div class="amount-strong">{{ money(row.totalAmount) }}</div>
+          <div class="muted">已付 {{ money(row.paidAmount) }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="对公核销" width="110" align="center">
+        <template #default="{ row }">
+          <StatusBadge v-if="row.offlineVerifyStatus && row.offlineVerifyStatus !== 'NOT_REQUIRED'" :status="row.offlineVerifyStatus" />
+          <span v-else class="muted">—</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="createTime" label="下单时间" width="170" />
+      <el-table-column v-if="canOperate" label="操作" width="150" fixed="right" class-name="col-op">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="openDetail(row)">详情 / 履约</el-button>
+          <el-button
+            v-if="row.status === 'PICKING' || row.status === 'SHIPPED'"
+            link
+            type="primary"
+            @click="openPrintSlip(row.id)"
+          >
+            打印
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
 
-    <div class="filter-bar lookup-bar">
-      <div class="filter-item">
-        <span class="filter-item__label">订单 ID</span>
-        <el-input v-model="orderIdInput" placeholder="请输入订单 ID（纯数字）" clearable maxlength="32" @keyup.enter="queryOrder()" />
-      </div>
-      <div class="filter-item">
-        <el-button type="primary" :icon="Search" :loading="loading" @click="queryOrder()">查询订单</el-button>
-      </div>
+    <div class="pagination-bar">
+      <el-pagination
+        :current-page="page"
+        :page-size="size"
+        :total="total"
+        :page-sizes="[10, 20, 50]"
+        layout="total, sizes, prev, pager, next"
+        background
+        @current-change="handlePageChange"
+        @size-change="handleSizeChange"
+      />
     </div>
 
-    <div v-loading="loading">
-      <div v-if="order" class="order-detail">
-        <div class="section-card">
-          <div class="order-head">
-            <div class="order-head__left">
-              <div class="order-no">{{ order.orderNo }}</div>
-              <div class="order-tags">
-                <StatusBadge :status="order.status" />
-                <span class="badge badge--neutral">{{ SOURCE_LABELS[order.source] ?? order.source }}</span>
-                <span class="badge badge--info">{{ DELIVERY_LABELS[order.deliveryType] ?? order.deliveryType }}</span>
-                <span class="badge" :class="order.settlementType === 'CREDIT' ? 'badge--warn' : 'badge--neutral'">
-                  {{ order.settlementType === 'CREDIT' ? '月结赊销' : '现结' }}
-                </span>
+    <!-- 订单详情与履约抽屉 -->
+    <el-drawer v-model="detailVisible" title="订单详情与履约" size="940px" class="drawer--lg">
+      <div v-loading="detailLoading">
+        <div v-if="order" class="order-detail">
+          <div class="section-card">
+            <div class="order-head">
+              <div class="order-head__left">
+                <div class="order-no">{{ order.orderNo }}</div>
+                <div class="order-tags">
+                  <StatusBadge :status="order.status" />
+                  <span class="badge badge--neutral">{{ SOURCE_LABELS[order.source] ?? order.source }}</span>
+                  <span class="badge badge--info">{{ DELIVERY_LABELS[order.deliveryType] ?? order.deliveryType }}</span>
+                  <span class="badge" :class="order.settlementType === 'CREDIT' ? 'badge--warn' : 'badge--neutral'">
+                    {{ order.settlementType === 'CREDIT' ? '月结赊销' : '现结' }}
+                  </span>
+                </div>
+              </div>
+              <div class="order-actions">
+                <el-button v-if="canPick" type="primary" @click="handleStartPicking">开始配货</el-button>
+                <el-button v-if="canReassign" plain @click="openReassign">改派仓库</el-button>
+                <el-button v-if="canShip" type="primary" @click="openShip">出库发货</el-button>
+                <el-button v-if="canConfirmDelivery" type="success" @click="openConfirmDelivery">签收回传</el-button>
+                <el-button v-if="canPrint" plain @click="openPrintSlip()">打印三联送货单</el-button>
               </div>
             </div>
-            <div class="order-actions">
-              <el-button v-if="canPick" type="primary" @click="handleStartPicking">开始配货</el-button>
-              <el-button v-if="canReassign" plain @click="openReassign">改派仓库</el-button>
-              <el-button v-if="canShip" type="primary" @click="openShip">出库发货</el-button>
-              <el-button v-if="canConfirmDelivery" type="success" @click="openConfirmDelivery">签收回传</el-button>
-              <el-button v-if="canPrint" plain @click="openPrintSlip">打印三联送货单</el-button>
+            <dl class="drawer-desc order-desc">
+              <div><dt>门店</dt><dd>{{ text(order.storeName) }}（ID {{ idText(order.storeId) }}）</dd></div>
+              <div><dt>下单用户 / 业务员</dt><dd>{{ idText(order.userId) }} / {{ idText(order.salesmanId) }}</dd></div>
+              <div><dt>发货仓</dt><dd>{{ idText(order.warehouseId) }}</dd></div>
+              <div><dt>支付方式 / 渠道</dt><dd>{{ text(order.payChannel) }} / 对公核销：{{ text(order.offlineVerifyStatus) }}</dd></div>
+              <div><dt>收货人</dt><dd>{{ text(order.receiverName) }} {{ text(order.receiverPhone) }}</dd></div>
+              <div><dt>收货地址</dt><dd>{{ text(order.receiverAddress) }}</dd></div>
+              <div><dt>下单时间</dt><dd>{{ text(order.createTime) }}</dd></div>
+              <div><dt>支付 / 核销时间</dt><dd>{{ text(order.payTime) }} / {{ text(order.offlineVerifyTime) }}</dd></div>
+              <div><dt>配货</dt><dd>{{ text(order.pickTime) }}（操作人 {{ idText(order.pickBy) }}）</dd></div>
+              <div><dt>出库 / 自动收货</dt><dd>{{ text(order.shippedTime) }} / {{ text(order.autoReceiveAt) }}</dd></div>
+              <div><dt>物流单号</dt><dd>{{ text(order.logisticsNo) }}</dd></div>
+              <div><dt>司机 / 车牌</dt><dd>{{ text(order.driverName) }} / {{ text(order.driverPlate) }}</dd></div>
+              <div>
+                <dt>签收凭证</dt>
+                <dd>
+                  <SecureFileLink
+                    v-if="order.deliveryProofUrl"
+                    :source="order.deliveryProofUrl"
+                    title="签收凭证"
+                    label="查看签收凭证"
+                  />
+                  <span v-else class="muted">—</span>
+                </dd>
+              </div>
+              <div><dt>打印次数 / 改派次数</dt><dd>{{ text(order.printCount) }} / {{ text(order.reassignSeq) }}</dd></div>
+              <div><dt>备注</dt><dd>{{ text(order.remark) }}</dd></div>
+              <div v-if="order.cancelReason"><dt>取消/退款原因</dt><dd>{{ order.cancelReason }}</dd></div>
+            </dl>
+          </div>
+
+          <div class="section-card">
+            <h4 class="section-card__title">商品明细（主品 / 赠品）</h4>
+            <el-table :data="order.items" border stripe>
+              <el-table-column label="类型" width="80" align="center">
+                <template #default="{ row }">
+                  <span v-if="isGiftLine(row.itemType)" class="badge badge--gift badge--solid">赠</span>
+                  <span v-else class="muted">主品</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="商品" min-width="220">
+                <template #default="{ row }">
+                  <div class="strong">{{ row.skuName }}</div>
+                  <div class="muted">SKU {{ row.skuId }} · {{ text(row.spec) }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="箱数" width="80" align="right" class-name="col-qty">
+                <template #default="{ row }">{{ row.qty }}</template>
+              </el-table-column>
+              <el-table-column label="已退箱数" width="90" align="right" class-name="col-qty">
+                <template #default="{ row }">{{ text(row.refundedQty ?? 0) }}</template>
+              </el-table-column>
+              <el-table-column label="单价" width="110" align="right" class-name="col-money">
+                <template #default="{ row }">{{ money(row.unitPrice) }}</template>
+              </el-table-column>
+              <el-table-column label="价格来源快照" width="130" align="center">
+                <template #default="{ row }">{{ priceTypeLabel(row.priceType) }}</template>
+              </el-table-column>
+              <el-table-column label="行金额" width="120" align="right" class-name="col-money">
+                <template #default="{ row }">{{ isGiftLine(row.itemType) ? '0.00（赠品）' : money(row.lineAmount) }}</template>
+              </el-table-column>
+            </el-table>
+
+            <div class="totals">
+              <span>商品金额 <b class="num amount-strong">{{ money(order.goodsAmount) }}</b></span>
+              <span>运费 <b class="num amount-strong">{{ money(order.freightAmount) }}</b></span>
+              <span>赠品参考价 <b class="num amount-strong">{{ money(order.giftRefAmount) }}</b></span>
+              <span>应付总额 <b class="num amount-strong amount-total">{{ money(order.totalAmount) }}</b></span>
+              <span>已付 <b class="num amount-strong">{{ money(order.paidAmount) }}</b></span>
+              <span>已退 <b class="num amount-strong">{{ money(order.refundedAmount) }}</b></span>
             </div>
           </div>
-          <dl class="drawer-desc order-desc">
-            <div><dt>门店</dt><dd>{{ text(order.storeName) }}（ID {{ idText(order.storeId) }}）</dd></div>
-            <div><dt>下单用户 / 业务员</dt><dd>{{ idText(order.userId) }} / {{ idText(order.salesmanId) }}</dd></div>
-            <div><dt>发货仓</dt><dd>{{ idText(order.warehouseId) }}</dd></div>
-            <div><dt>支付方式 / 渠道</dt><dd>{{ text(order.payChannel) }} / 对公核销：{{ text(order.offlineVerifyStatus) }}</dd></div>
-            <div><dt>收货人</dt><dd>{{ text(order.receiverName) }} {{ text(order.receiverPhone) }}</dd></div>
-            <div><dt>收货地址</dt><dd>{{ text(order.receiverAddress) }}</dd></div>
-            <div><dt>下单时间</dt><dd>{{ text(order.createTime) }}</dd></div>
-            <div><dt>支付 / 核销时间</dt><dd>{{ text(order.payTime) }} / {{ text(order.offlineVerifyTime) }}</dd></div>
-            <div><dt>配货</dt><dd>{{ text(order.pickTime) }}（操作人 {{ idText(order.pickBy) }}）</dd></div>
-            <div><dt>出库 / 自动收货</dt><dd>{{ text(order.shippedTime) }} / {{ text(order.autoReceiveAt) }}</dd></div>
-            <div><dt>物流单号</dt><dd>{{ text(order.logisticsNo) }}</dd></div>
-            <div><dt>司机 / 车牌</dt><dd>{{ text(order.driverName) }} / {{ text(order.driverPlate) }}</dd></div>
-            <div><dt>签收凭证</dt><dd>{{ text(order.deliveryProofUrl) }}</dd></div>
-            <div><dt>打印次数 / 改派次数</dt><dd>{{ text(order.printCount) }} / {{ text(order.reassignSeq) }}</dd></div>
-            <div><dt>备注</dt><dd>{{ text(order.remark) }}</dd></div>
-            <div v-if="order.cancelReason"><dt>取消/退款原因</dt><dd>{{ order.cancelReason }}</dd></div>
-          </dl>
         </div>
-
-        <div class="section-card">
-          <h4 class="section-card__title">商品明细（主品 / 赠品）</h4>
-          <el-table :data="order.items" border stripe>
-            <el-table-column label="类型" width="80" align="center">
-              <template #default="{ row }">
-                <span v-if="isGiftLine(row.itemType)" class="badge badge--gift badge--solid">赠</span>
-                <span v-else class="muted">主品</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="商品" min-width="220">
-              <template #default="{ row }">
-                <div class="strong">{{ row.skuName }}</div>
-                <div class="muted">SKU {{ row.skuId }} · {{ text(row.spec) }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="箱数" width="80" align="right" class-name="col-qty">
-              <template #default="{ row }">{{ row.qty }}</template>
-            </el-table-column>
-            <el-table-column label="已退箱数" width="90" align="right" class-name="col-qty">
-              <template #default="{ row }">{{ text(row.refundedQty ?? 0) }}</template>
-            </el-table-column>
-            <el-table-column label="单价" width="110" align="right" class-name="col-money">
-              <template #default="{ row }">{{ money(row.unitPrice) }}</template>
-            </el-table-column>
-            <el-table-column label="价格来源快照" width="130" align="center">
-              <template #default="{ row }">{{ priceTypeLabel(row.priceType) }}</template>
-            </el-table-column>
-            <el-table-column label="行金额" width="120" align="right" class-name="col-money">
-              <template #default="{ row }">{{ isGiftLine(row.itemType) ? '0.00（赠品）' : money(row.lineAmount) }}</template>
-            </el-table-column>
-          </el-table>
-
-          <div class="totals">
-            <span>商品金额 <b class="num amount-strong">{{ money(order.goodsAmount) }}</b></span>
-            <span>运费 <b class="num amount-strong">{{ money(order.freightAmount) }}</b></span>
-            <span>赠品参考价 <b class="num amount-strong">{{ money(order.giftRefAmount) }}</b></span>
-            <span>应付总额 <b class="num amount-strong amount-total">{{ money(order.totalAmount) }}</b></span>
-            <span>已付 <b class="num amount-strong">{{ money(order.paidAmount) }}</b></span>
-            <span>已退 <b class="num amount-strong">{{ money(order.refundedAmount) }}</b></span>
-          </div>
-        </div>
+        <el-empty v-else description="订单详情加载失败或不存在" />
       </div>
-      <el-empty v-else description="请输入订单 ID 查询订单详情与履约操作" />
-    </div>
+    </el-drawer>
 
     <!-- 改派仓库 -->
     <el-dialog v-model="reassignVisible" title="人工改派仓库" width="480px" destroy-on-close>
@@ -370,8 +594,8 @@ onMounted(async () => {
     <!-- 签收单回传 -->
     <el-dialog v-model="deliveryVisible" title="自有货车签收单回传" width="520px" destroy-on-close>
       <el-form label-width="100px">
-        <el-form-item label="签收凭证 URL" required>
-          <el-input v-model="deliveryProofUrl" maxlength="255" placeholder="https://... 签收单图片地址" />
+        <el-form-item label="签收凭证" required>
+          <el-input v-model="deliveryProofUrl" maxlength="255" placeholder="https://... 或对象 key（如 delivery/xxx.jpg）" />
           <div class="field-hint">确认送达后订单状态 SHIPPED → RECEIVED。</div>
         </el-form-item>
       </el-form>
@@ -384,26 +608,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.notice {
-  margin-bottom: 14px;
-}
-
-.lookup-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.lookup-bar .filter-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.lookup-bar .filter-item__label {
-  font-size: var(--fs-13);
-  color: var(--text-3);
+.order-no-cell {
+  font-family: var(--font-num);
+  font-weight: 600;
 }
 
 .order-head {
@@ -459,5 +666,17 @@ onMounted(async () => {
 
 .dialog-alert {
   margin-bottom: 12px;
+}
+
+.filter-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-item__label {
+  font-size: var(--fs-13);
+  color: var(--text-3);
+  white-space: nowrap;
 }
 </style>

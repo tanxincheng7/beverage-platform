@@ -13,6 +13,7 @@ import type { CoordinateSubmitVo, VisitVo } from '@/types/sfa'
 import { confirmAction } from '@/utils/confirm'
 import { idText, isValidId, money, text, toPayloadId } from '@/utils/format'
 import StatusBadge from '@/components/StatusBadge.vue'
+import SecureImage from '@/components/SecureImage.vue'
 
 const activeTab = ref<'visits' | 'coordinates'>('visits')
 
@@ -153,15 +154,6 @@ function handleTabChange(): void {
   else void fetchCoordinates()
 }
 
-async function copyKey(key: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(key)
-    ElMessage.success('对象 key 已复制')
-  } catch {
-    ElMessage.warning('复制失败，请手动选择文本复制')
-  }
-}
-
 onMounted(() => {
   void fetchVisits()
 })
@@ -176,14 +168,6 @@ onMounted(() => {
       </div>
       <el-button :icon="Refresh" @click="handleTabChange">刷新当前列表</el-button>
     </div>
-
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      class="notice"
-      title="水印照片 photoUrl 存的是对象存储 key（非可访问 URL）；后端当前未提供对象签名下载/预览接口，页面仅展示并支持复制对象 key，待后端补齐下载接口后开放预览。"
-    />
 
     <el-tabs v-model="activeTab" @tab-change="handleTabChange">
       <el-tab-pane label="拜访记录" name="visits">
@@ -212,12 +196,14 @@ onMounted(() => {
         </div>
 
         <el-table v-loading="visitLoading" :data="visits" border stripe row-key="id" empty-text="暂无拜访记录">
-          <el-table-column label="水印照片（对象 key）" min-width="210">
+          <el-table-column label="水印照片" min-width="130">
             <template #default="{ row }">
-              <template v-if="row.photoUrl">
-                <div class="photo-key num">{{ row.photoUrl }}</div>
-                <el-button text type="primary" size="small" @click="copyKey(row.photoUrl)">复制 key</el-button>
-              </template>
+              <SecureImage
+                v-if="row.photoUrl"
+                :src="row.photoUrl"
+                :alt="`拜访 ${row.id} 水印照片`"
+                class="photo-thumb"
+              />
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
@@ -297,7 +283,9 @@ onMounted(() => {
             </template>
           </el-table-column>
           <el-table-column label="状态" width="110" align="center">
-            <template #default="{ row }"><StatusBadge :status="row.status" /></template>
+            <template #default="{ row }">
+              <StatusBadge :status="row.status" :label="row.status === 'PENDING' ? '待审核' : undefined" />
+            </template>
           </el-table-column>
           <el-table-column label="审批信息" min-width="200">
             <template #default="{ row }">
@@ -376,11 +364,12 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 
-.photo-key {
-  font-size: var(--fs-12);
-  color: var(--text-2);
-  word-break: break-all;
-  line-height: 1.4;
+.photo-thumb {
+  width: 96px;
+  height: 64px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--gray-50);
 }
 
 .strong {

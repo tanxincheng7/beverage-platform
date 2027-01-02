@@ -5,6 +5,8 @@ import { useAuthStore } from '@/stores/auth'
 import { ROLE, ROLE_LABELS } from '@/types/auth'
 import { layoutChildren } from '@/router/routes'
 import { listAdminStores } from '@/api/customers'
+import { listAdminOrders } from '@/api/orders'
+import { listOfflinePayments } from '@/api/payments'
 import { listAdminReturns } from '@/api/returns'
 import { listWithdraws } from '@/api/dist'
 import { listVisits } from '@/api/sfa'
@@ -79,35 +81,63 @@ const ALL_KPIS: KpiItem[] = [
     hint: '线下对公还款回单待核销',
     path: '/credit',
     roles: [ROLE.SUPER_ADMIN, ROLE.FINANCE]
+  },
+  {
+    key: 'pendingPickOrders',
+    label: '待配货订单',
+    value: null,
+    unit: '笔',
+    hint: '已付款待配货 PAID_WAIT_PICK',
+    path: '/orders',
+    roles: [ROLE.SUPER_ADMIN, ROLE.ADMIN, ROLE.WAREHOUSE, ROLE.FINANCE]
+  },
+  {
+    key: 'pendingOfflinePayments',
+    label: '待核销对公',
+    value: null,
+    unit: '笔',
+    hint: '对公转账回单待核销 WAIT_VERIFY',
+    path: '/payments',
+    roles: [ROLE.SUPER_ADMIN, ROLE.FINANCE]
   }
 ]
 
 const kpis = ref<KpiItem[]>(ALL_KPIS.filter((item) => auth.hasRole(item.roles)))
 
+async function loadKpiValue(item: KpiItem): Promise<number | null> {
+  try {
+    // 新接口优先使用分页 total（pageSize=1），避免全表 .length 在数据量大时被截断/浪费
+    if (item.key === 'pendingPickOrders') {
+      const result = await listAdminOrders({ status: 'PAID_WAIT_PICK', page: 1, size: 1 })
+      return result.total
+    }
+    if (item.key === 'pendingOfflinePayments') {
+      const result = await listOfflinePayments({ offlineVerifyStatus: 'WAIT_VERIFY', page: 1, size: 1 })
+      return result.total
+    }
+    let list: unknown[] = []
+    if (item.key === 'pendingStores') {
+      list = await listAdminStores({ authStatus: 'PENDING' })
+    } else if (item.key === 'pendingReturns') {
+      list = await listAdminReturns({ status: 'PENDING' })
+    } else if (item.key === 'pendingWithdraws') {
+      list = await listWithdraws({ status: 'PENDING_REVIEW' })
+    } else if (item.key === 'pendingVisits') {
+      list = await listVisits({ status: 'PENDING_REVIEW' })
+    } else if (item.key === 'pendingInvoices') {
+      list = await listAdminInvoices({ status: 'SUBMITTED' })
+    } else if (item.key === 'pendingRepayments') {
+      list = await listCreditRepayments({ status: 'PENDING', channel: 'OFFLINE_TRANSFER' })
+    }
+    return Array.isArray(list) ? list.length : null
+  } catch {
+    return null
+  }
+}
+
 async function loadKpis(): Promise<void> {
   loading.value = true
-  const tasks: Array<Promise<number | null>> = kpis.value.map(async (item) => {
-    try {
-      let list: unknown[] = []
-      if (item.key === 'pendingStores') {
-        list = await listAdminStores({ authStatus: 'PENDING' })
-      } else if (item.key === 'pendingReturns') {
-        list = await listAdminReturns({ status: 'PENDING' })
-      } else if (item.key === 'pendingWithdraws') {
-        list = await listWithdraws({ status: 'PENDING_REVIEW' })
-      } else if (item.key === 'pendingVisits') {
-        list = await listVisits({ status: 'PENDING_REVIEW' })
-      } else if (item.key === 'pendingInvoices') {
-        list = await listAdminInvoices({ status: 'SUBMITTED' })
-      } else if (item.key === 'pendingRepayments') {
-        list = await listCreditRepayments({ status: 'PENDING', channel: 'OFFLINE_TRANSFER' })
-      }
-      return Array.isArray(list) ? list.length : null
-    } catch {
-      return null
-    }
-  })
-  const results = await Promise.all(tasks)
+  const results = await Promise.all(kpis.value.map((item) => loadKpiValue(item)))
   kpis.value = kpis.value.map((item, index) => ({ ...item, value: results[index] ?? null }))
   loading.value = false
 }

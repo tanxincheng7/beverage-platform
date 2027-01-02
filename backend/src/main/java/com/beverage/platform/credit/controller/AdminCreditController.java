@@ -1,7 +1,9 @@
 package com.beverage.platform.credit.controller;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -11,14 +13,17 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.beverage.platform.common.api.ApiResult;
+import com.beverage.platform.common.api.PageResultVo;
 import com.beverage.platform.credit.dto.AdjustCreditLimitRequest;
 import com.beverage.platform.credit.dto.ApproveRepaymentRequest;
 import com.beverage.platform.credit.dto.CreditAccountVo;
 import com.beverage.platform.credit.dto.CreditBillDetailVo;
 import com.beverage.platform.credit.dto.CreditBillVo;
+import com.beverage.platform.credit.dto.CreditLedgerVo;
 import com.beverage.platform.credit.dto.CreditRepaymentVo;
 import com.beverage.platform.credit.dto.CreditStatusReasonRequest;
 import com.beverage.platform.credit.dto.OpenCreditAccountRequest;
+import com.beverage.platform.credit.dto.PrepayLedgerVo;
 import com.beverage.platform.credit.dto.RejectRepaymentRequest;
 import com.beverage.platform.credit.service.CreditAccountAdminService;
 import com.beverage.platform.credit.service.CreditQueryService;
@@ -95,6 +100,33 @@ public class AdminCreditController {
                                                @Valid @RequestBody(required = false) CreditStatusReasonRequest request) {
         return ApiResult.ok(accountAdminService.manualUnfreeze(storeId,
                 request == null ? null : request.reason(), StpUtil.getLoginIdAsLong()));
+    }
+
+    @Operation(summary = "后台授信流水分页（SUPER_ADMIN / FINANCE）")
+    @SaCheckRole(value = {"SUPER_ADMIN", "FINANCE"}, mode = SaMode.OR)
+    @GetMapping("/ledgers")
+    public ApiResult<PageResultVo<CreditLedgerVo>> pageLedgers(
+            @RequestParam(required = false) Long storeId,
+            @RequestParam(required = false) String bizType,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime startTime,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime endTime,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return ApiResult.ok(creditQueryService.pageAdminLedgers(storeId, bizType, startTime, endTime, page, size));
+    }
+
+    @Operation(summary = "后台预存款流水分页（SUPER_ADMIN / FINANCE）")
+    @SaCheckRole(value = {"SUPER_ADMIN", "FINANCE"}, mode = SaMode.OR)
+    @GetMapping("/prepay-ledgers")
+    public ApiResult<PageResultVo<PrepayLedgerVo>> pagePrepayLedgers(
+            @RequestParam(required = false) Long storeId,
+            @RequestParam(required = false) String bizType,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime startTime,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss") LocalDateTime endTime,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return ApiResult.ok(creditQueryService.pageAdminPrepayLedgers(storeId, bizType, startTime, endTime,
+                page, size));
     }
 
     @Operation(summary = "月结账单列表（SUPER_ADMIN / FINANCE）")
