@@ -1,0 +1,102 @@
+/* uni.scss — 与 docs/DESIGN-SYSTEM.md v1.0 逐值一致 */
+/* ---------- brand ---------- */
+$brand-50:#F1F8FF; $brand-100:#E1EEFE; $brand-200:#C2DDFD; $brand-300:#92C4FB;
+$brand-400:#56A4F7; $brand-500:#2086F0; $brand-600:#0A72E0; $brand-700:#095BB6;
+$brand-800:#0B4A8F; $brand-900:#0C3B70; $ice-50:#F4FAFF;
+/* ---------- accent ---------- */
+$cyan-50:#E7F6FA; $cyan-500:#12B5CB; $cyan-700:#0A6E80;
+$amber-50:#FFF8EB; $amber-100:#FFEBC8; $amber-200:#FFD9A0; $amber-500:#F5A524; $amber-700:#A85A00;
+$promo-50:#FFF2E8; $promo-500:#FF7A1A; $promo-600:#E0630A;
+/* ---------- semantic ---------- */
+$success-50:#E9F8EF; $success-200:#A9E3C2; $success-500:#12A150; $success-700:#0B7A3B;
+$warning-50:#FFF4E0; $warning-500:#F5A524;
+$danger-50:#FDECEC;  $danger-200:#F7B9BB;  $danger-500:#E5484D;  $danger-700:#B4232A;
+$info-50:#E8F1FE;    $info-500:#0A72E0;
+/* ---------- neutral ---------- */
+$gray-0:#FFFFFF; $gray-25:#FAFCFE; $gray-50:#F4F7FA; $gray-100:#EAEFF5;
+$gray-200:#DCE3EC; $gray-300:#C6D0DC; $gray-400:#9AA7B6; $gray-500:#6B7887;
+$gray-600:#4A5665; $gray-700:#333E4C; $gray-800:#16202C; $gray-900:#0E141C;
+$text-1:#16202C; $text-2:#333E4C; $text-3:#4A5665; $text-4:#6B7887; $text-disabled:#9AA7B6;
+$border-subtle:#E6ECF2; $border-strong:#CBD5E0;
+$bg-page:#F4F7FA; $bg-surface:#FFFFFF; $bg-sunken:#EDF1F6;
+/* ---------- radius ---------- */
+$r-xs:8rpx; $r-sm:12rpx; $r-md:16rpx; $r-lg:24rpx; $r-xl:32rpx; $r-full:999rpx;
+/* ---------- shadow ---------- */
+$shadow-sm:0 2rpx 6rpx rgba(14,20,28,.06),0 1rpx 2rpx rgba(14,20,28,.04);
+$shadow-md:0 8rpx 24rpx rgba(14,20,28,.08);
+$shadow-lg:0 24rpx 64rpx rgba(14,20,28,.12);
+$shadow-brand:0 12rpx 32rpx rgba(10,114,224,.28);
+/* ---------- type ---------- */
+$fs-badge:20rpx; $fs-aux:22rpx; $fs-sm:24rpx; $fs-base:28rpx; $fs-list:30rpx;
+$fs-title:32rpx; $fs-qty:36rpx; $fs-card-title:40rpx; $fs-money:44rpx; $fs-kpi:52rpx;
+$fw-regular:400; $fw-medium:500; $fw-semibold:600; $fw-bold:700;
+$font-num:"DIN Alternate","Bahnschrift","Roboto Mono",ui-monospace,"SF Mono","Helvetica Neue",sans-serif;
+/* ---------- 间距 ---------- */
+$sp-1:8rpx; $sp-2:16rpx; $sp-3:24rpx; $sp-4:32rpx; $sp-5:40rpx; $sp-6:48rpx;
+$page-pad:24rpx;                  /* 页面左右安全边距 */
+$card-pad:24rpx; $card-gap:16rpx;
+$hit-min:88rpx;                   /* 最小点击热区 */
+/* ---------- 布局常量 ---------- */
+$nav-h:88rpx;                     /* 自定义导航栏高（不含状态栏） */
+$tabbar-h:100rpx;                 /* 底部 tabBar 高（不含安全区） */
+$bottom-bar-h:120rpx;             /* 底部固定操作栏高（不含安全区） */
+$search-h:72rpx;
+$stepper-btn:88rpx;               /* 步进器热区 */
+$stepper-btn-visual:56rpx;        /* 步进器视觉圆 */
+$stepper-num-w:96rpx;
+$goods-col-w:343rpx;              /* 双列商品卡宽 = (750 - 24*2 - 16)/2 */
+$goods-row-w:702rpx;              /* 单列商品卡宽 = 750 - 24*2 */
+$safe-bottom:env(safe-area-inset-bottom);
+$safe-bottom-max:env(safe-area-inset-bottom, 0px);
+
+/* ---------- 徽章 mixin ---------- */
+@mixin badge($bg,$fg,$bd,$solid:false){
+  display:inline-flex;align-items:center;gap:8rpx;height:36rpx;padding:0 12rpx;
+  border-radius:$r-xs;border:2rpx solid $bd;background:$bg;color:$fg;
+  font-size:$fs-badge;font-weight:$fw-medium;line-height:1;white-space:nowrap;
+  @if $solid { font-weight:$fw-semibold; }
+}
+.badge-wait{@include badge(#FFF4E0,#A85A00,#FFD9A0);}
+.badge-fulfill{@include badge(#E7F6FA,#0A6E80,#A9E1EC);}
+.badge-ship{@include badge(#E8F1FE,#095BB6,#BFDBFB);}
+.badge-done{@include badge(#E9F8EF,#0B7A3B,#A9E3C2);}
+.badge-void{@include badge(#F1F4F8,#5A6675,#DCE3EC);}
+.badge-scrap{@include badge(#FDECEC,#B4232A,#F7B9BB);}
+.badge-overdue{@include badge(#E5484D,#FFFFFF,#E5484D,$solid:true);}
+.badge-frozen{@include badge(#F5A524,#FFFFFF,#F5A524,$solid:true);}
+.badge-gift{@include badge(#FF7A1A,#FFFFFF,#FF7A1A,$solid:true);}
+
+/* ---------- 数字铁律 ---------- */
+.num{font-family:$font-num;font-variant-numeric:tabular-nums lining-nums;
+  font-feature-settings:"tnum" 1,"lnum" 1;letter-spacing:.02em;}
+.num-money{font-family:$font-num;font-variant-numeric:tabular-nums lining-nums;
+  font-weight:$fw-semibold;color:$gray-900;}
+
+/* ---------- 卡片 / 列表 / 按钮 / 步进器 基础类 ---------- */
+.card{background:$bg-surface;border-radius:$r-lg;box-shadow:$shadow-sm;padding:$card-pad;}
+.card--flat{box-shadow:none;border:2rpx solid $border-subtle;}
+.list-row{display:flex;align-items:center;min-height:$hit-min;padding:$sp-3 0;
+  border-bottom:2rpx solid $border-subtle;&:last-child{border-bottom:0;}}
+.btn-primary{display:flex;align-items:center;justify-content:center;height:$hit-min;
+  border-radius:$r-md;background:$brand-600;color:#FFFFFF;font-size:$fs-list;font-weight:$fw-semibold;
+  box-shadow:$shadow-brand;&:active{background:$brand-700;transform:scale(.98);}}
+.btn-primary.is-disabled{background:$gray-300;color:#FFFFFF;box-shadow:none;}
+.btn-ghost{display:flex;align-items:center;justify-content:center;height:$hit-min;
+  border-radius:$r-md;background:$brand-50;color:$brand-700;font-size:$fs-base;font-weight:$fw-medium;
+  border:2rpx solid $brand-200;}
+.stepper{display:flex;align-items:center;}
+.stepper__btn{width:$stepper-btn;height:$stepper-btn;display:flex;align-items:center;justify-content:center;}
+.stepper__btn-ico{width:$stepper-btn-visual;height:$stepper-btn-visual;border-radius:$r-full;
+  display:flex;align-items:center;justify-content:center;font-size:36rpx;font-weight:$fw-semibold;
+  background:$brand-50;color:$brand-600;border:2rpx solid $brand-200;}
+.stepper__btn--minus .stepper__btn-ico{background:$gray-100;color:$text-3;border-color:$gray-200;}
+.stepper__btn.is-disabled .stepper__btn-ico{background:$gray-100;color:$gray-400;border-color:$gray-200;}
+.stepper__num{width:$stepper-num-w;height:$stepper-btn-visual;line-height:$stepper-btn-visual;text-align:center;
+  font-family:$font-num;font-variant-numeric:tabular-nums lining-nums;
+  font-size:$fs-qty;font-weight:$fw-semibold;color:$gray-900;}
+/* 底部固定栏：必须同时处理安全区 */
+.bottom-bar{position:fixed;left:0;right:0;bottom:0;z-index:90;
+  background:$bg-surface;border-top:2rpx solid $border-subtle;
+  padding:16rpx $page-pad calc(16rpx + #{$safe-bottom});
+  padding-bottom:calc(16rpx + #{$safe-bottom-max});}
+.page--has-bottom-bar{padding-bottom:calc(#{$bottom-bar-h} + #{$safe-bottom-max} + 32rpx);}
