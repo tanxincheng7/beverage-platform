@@ -358,7 +358,7 @@ function goOrderDetail(): void {
               isAppPlus()
                 ? 'App 端支持微信 App 支付、支付宝 App 支付与对公转账。'
                 : isMpWeixin()
-                  ? '微信小程序仅支持微信小程序支付与对公转账（不提供支付宝支付）。'
+                  ? '微信小程序仅支持微信小程序支付与对公转账。'
                   : 'H5 仅支持对公转账回单上传。'
             }}
           </view>

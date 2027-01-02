@@ -110,7 +110,7 @@ class SfaStoreCatalogIntegrationTest extends SfaInvoiceExportTestSupport {
         assertEquals(1, s2Data.path("total").asLong());
         assertEquals(STORE_B, s2Data.path("records").get(0).path("id").asLong());
 
-        // 管理角色可看全部门店（但后续选品/报价仍强校验归属业务员）
+        // 管理角色可看全部门店且可代下单选品/报价（普通业务员仍强校验归属）
         String managerToken = loginAndGetToken(MANAGER_PHONE);
         HttpResponse<String> managerList = get("/api/v1/sfa/stores?size=100", managerToken);
         assertEquals(200, managerList.statusCode(), managerList.body());
@@ -152,15 +152,25 @@ class SfaStoreCatalogIntegrationTest extends SfaInvoiceExportTestSupport {
         assertTrue(pendingList.get(0).path("basePrice").isNull());
         assertFalse(pendingList.get(0).path("wholesalePriceVisible").asBoolean());
 
-        // 跨归属业务员 / 管理角色访问门店选品均 403 SFA_403_001（强归属校验）
-        for (String token : new String[] {s2Token, managerToken}) {
-            HttpResponse<String> denied = get("/api/v1/sfa/stores/" + STORE_A + "/products", token);
-            assertEquals(403, denied.statusCode(), denied.body());
-            assertEquals("SFA_403_001", parse(denied.body()).path("code").asText());
-            HttpResponse<String> deniedQuote = postJson("/api/v1/sfa/stores/" + STORE_A + "/quote",
-                    "{\"items\":[{\"skuId\":" + SKU_OK + ",\"qty\":1}]}", token);
-            assertEquals(403, deniedQuote.statusCode(), deniedQuote.body());
-            assertEquals("SFA_403_001", parse(deniedQuote.body()).path("code").asText());
+        // 非归属普通业务员访问选品/报价 403 SFA_403_001；SALES_MANAGER / SUPER_ADMIN 与列表口径一致可访问
+        HttpResponse<String> denied = get("/api/v1/sfa/stores/" + STORE_A + "/products", s2Token);
+        assertEquals(403, denied.statusCode(), denied.body());
+        assertEquals("SFA_403_001", parse(denied.body()).path("code").asText());
+        HttpResponse<String> deniedQuote = postJson("/api/v1/sfa/stores/" + STORE_A + "/quote",
+                "{\"items\":[{\"skuId\":" + SKU_OK + ",\"qty\":1}]}", s2Token);
+        assertEquals(403, deniedQuote.statusCode(), deniedQuote.body());
+        assertEquals("SFA_403_001", parse(deniedQuote.body()).path("code").asText());
+
+        String superToken = loginAndGetToken(SUPER_PHONE);
+        for (String managerTokenValue : new String[] {managerToken, superToken}) {
+            HttpResponse<String> managerProducts = get("/api/v1/sfa/stores/" + STORE_A + "/products",
+                    managerTokenValue);
+            assertEquals(200, managerProducts.statusCode(), managerProducts.body());
+            assertEquals(1, parse(managerProducts.body()).path("data").size());
+            HttpResponse<String> managerQuote = postJson("/api/v1/sfa/stores/" + STORE_A + "/quote",
+                    "{\"items\":[{\"skuId\":" + SKU_OK + ",\"qty\":2}]}", managerTokenValue);
+            assertEquals(200, managerQuote.statusCode(), managerQuote.body());
+            assertEquals("20.00", parse(managerQuote.body()).path("data").path("totalAmount").asText());
         }
 
         // 报价：后端 4 级价重算，不接受前端金额字段

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
+import { WECHAT_LOGIN_ENABLED } from '@/config'
 import { loginWechat } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
@@ -57,7 +58,7 @@ async function handleLogin(): Promise<void> {
 }
 
 async function handleWechatLogin(): Promise<void> {
-  if (wxSubmitting.value || submitting.value) {
+  if (!WECHAT_LOGIN_ENABLED || wxSubmitting.value || submitting.value) {
     return
   }
   if (!agreed.value) {
@@ -96,6 +97,10 @@ async function handleWechatLogin(): Promise<void> {
 
 function openLegal(): void {
   uni.navigateTo({ url: '/pages/legal/index' })
+}
+
+function handlePrivacyAccepted(): void {
+  // 登录页无首屏业务请求；隐私同意后仍等待用户主动勾选协议并登录，不自动提交
 }
 </script>
 
@@ -151,7 +156,12 @@ function openLegal(): void {
       </view>
 
       <!-- #ifdef MP-WEIXIN -->
-      <view class="login-wx-btn" :class="{ 'is-disabled': wxSubmitting }" @tap="handleWechatLogin">
+      <view
+        v-if="WECHAT_LOGIN_ENABLED"
+        class="login-wx-btn"
+        :class="{ 'is-disabled': wxSubmitting }"
+        @tap="handleWechatLogin"
+      >
         <text class="login-wx-btn__text">{{ wxSubmitting ? '微信登录中…' : '微信一键登录' }}</text>
       </view>
       <!-- #endif -->
@@ -159,7 +169,7 @@ function openLegal(): void {
       <view class="login-tip">未开通账号的合作门店请联系业务员或平台运营开通后再登录。</view>
     </view>
 
-    <PrivacyGate />
+    <PrivacyGate @accepted="handlePrivacyAccepted" />
   </view>
 </template>
 

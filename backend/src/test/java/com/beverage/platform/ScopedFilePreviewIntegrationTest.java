@@ -142,6 +142,16 @@ class ScopedFilePreviewIntegrationTest extends SfaInvoiceExportTestSupport {
                     (id, return_id, order_item_id, sku_id, item_type, qty, unit_price, refund_amount, image_urls)
                 VALUES (9872, 9871, 9981, 8511, 'NORMAL', 1, 0.00, 0.00, JSON_ARRAY(?))
                 """, returnItemKey);
+        // 签收单（delivery/）：绑定到门店 A 的订单 delivery_proof_url
+        jdbcTemplate.update("""
+                INSERT INTO biz_order
+                    (id, order_no, source, store_id, store_name, user_id, status, settlement_type, pay_channel,
+                     goods_amount, freight_amount, total_amount, paid_amount, refunded_amount, version, deleted,
+                     delivery_proof_url)
+                VALUES (9852, 'ORD-PREVIEW-DELIVERY', 'SELF', ?, 'IT-PREVIEW-A', ?, 'RECEIVED', 'CASH',
+                        'OFFLINE_TRANSFER', 10.00, 0.00, 10.00, 10.00, 0.00, 0, 0, ?)
+                """, STORE_A, OWNER_A, deliveryKey);
+
         // invoice/ 无移动端上传场景：直接落对象并由业务记录绑定到门店 A
         String invoiceKey = putObject("invoice/9261/preview-test.pdf", PDF, "application/pdf");
         jdbcTemplate.update("""
@@ -168,6 +178,11 @@ class ScopedFilePreviewIntegrationTest extends SfaInvoiceExportTestSupport {
             assertEquals("nosniff", resp.headers().firstValue("X-Content-Type-Options").orElse(""));
             assertTrue(resp.headers().firstValue("Cache-Control").orElse("").contains("no-store"));
         }
+        HttpResponse<byte[]> deliveryResp = rawGetKey(deliveryKey, ownerAToken);
+        assertEquals(200, deliveryResp.statusCode(), bodyText(deliveryResp));
+        assertArrayEquals(JPEG, deliveryResp.body());
+        assertEquals("nosniff", deliveryResp.headers().firstValue("X-Content-Type-Options").orElse(""));
+
         HttpResponse<byte[]> invoiceResp = rawGetKey(invoiceKey, ownerAToken);
         assertEquals(200, invoiceResp.statusCode(), bodyText(invoiceResp));
         assertArrayEquals(PDF, invoiceResp.body());
@@ -182,7 +197,7 @@ class ScopedFilePreviewIntegrationTest extends SfaInvoiceExportTestSupport {
         assertTrue(bodyText(disabledResp).contains("AUTH_403_001"));
 
         // 门店 B 读取门店 A 的 store/payment/return/invoice 文件一律 403 AUTH_403_001
-        for (String key : List.of(storeKey, paymentKey, returnKey, returnItemKey, invoiceKey)) {
+        for (String key : List.of(storeKey, paymentKey, returnKey, returnItemKey, invoiceKey, deliveryKey)) {
             HttpResponse<byte[]> denied = rawGetKey(key, ownerBToken);
             assertEquals(403, denied.statusCode(), "跨门店必须 403: " + key + " body=" + bodyText(denied));
             assertTrue(bodyText(denied).contains("AUTH_403_001"));
@@ -204,11 +219,13 @@ class ScopedFilePreviewIntegrationTest extends SfaInvoiceExportTestSupport {
                 .statusCode());
         assertEquals(400, rawGetUrl("/api/v1/files/preview", ownerAToken).statusCode());
 
-        // 合法前缀但未命中任何归属记录 / delivery 前缀未开放：统一 403，不暴露 404 枚举差异
-        assertEquals(403, rawGetKey("payment/20260101/not-exists.jpg", ownerAToken).statusCode());
-        HttpResponse<byte[]> deliveryDenied = rawGetKey(deliveryKey, ownerAToken);
-        assertEquals(403, deliveryDenied.statusCode(), bodyText(deliveryDenied));
-        assertTrue(bodyText(deliveryDenied).contains("AUTH_403_001"));
+        // 合法前缀但未命中任何归属记录：统一 403，不暴露 404 枚举差异
+        HttpResponse<byte[]> unmatched = rawGetKey("payment/20260101/not-exists.jpg", ownerAToken);
+        assertEquals(403, unmatched.statusCode(), bodyText(unmatched));
+        assertTrue(bodyText(unmatched).contains("AUTH_403_001"));
+        HttpResponse<byte[]> deliveryUnmatched = rawGetKey("delivery/20260101/not-exists.jpg", ownerAToken);
+        assertEquals(403, deliveryUnmatched.statusCode(), bodyText(deliveryUnmatched));
+        assertTrue(bodyText(deliveryUnmatched).contains("AUTH_403_001"));
     }
 
     @Test

@@ -27,7 +27,7 @@ import {
   percentOf,
   subtractMoney
 } from '@/utils/money'
-import { availablePayChannels, defaultPayChannel } from '@/utils/platform'
+import { availablePayChannels, defaultPayChannel, isAppPlus, isH5, isMpWeixin } from '@/utils/platform'
 import PageHeader from '@/components/PageHeader.vue'
 import PrivacyGate from '@/components/PrivacyGate.vue'
 
@@ -75,6 +75,14 @@ const DELIVERY_OPTIONS: Array<{ value: DeliveryType; label: string; desc: string
 
 /** 按端隔离可选的现结渠道：小程序不提供支付宝；App 不提供小程序 JSAPI；H5 仅对公转账 */
 const payChannelOptions = computed(() => availablePayChannels())
+
+// 按端渲染现结支付渠道说明：小程序仅微信支付/对公转账，App 含支付宝，H5 仅对公转账
+const cashChannelDesc = computed(() => {
+  if (isMpWeixin()) return '微信支付 / 对公转账'
+  if (isAppPlus()) return '微信支付 / 支付宝 / 对公转账'
+  if (isH5()) return '对公转账'
+  return '微信支付 / 支付宝 / 对公转账'
+})
 
 const isVerified = computed(() => auth.storeContext?.storeAuthStatus === STORE_AUTH_STATUS.APPROVED)
 
@@ -758,7 +766,7 @@ function goHome(): void {
             <view class="settle-card__title">现结</view>
             <view class="settle-card__tag settle-card__tag--cash">立即支付</view>
           </view>
-          <view class="settle-card__desc">微信 / 支付宝 / 对公转账</view>
+          <view class="settle-card__desc">{{ cashChannelDesc }}</view>
           <view class="settle-card__sub">支付后进入待配货</view>
           <view class="settle-card__channels" @tap.stop>
             <view

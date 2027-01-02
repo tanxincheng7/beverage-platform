@@ -6,7 +6,32 @@
 export const LOCAL_API_BASE_URL = 'http://127.0.0.1:8080'
 
 function resolveApiBaseUrl(): string {
-  const configured = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+  const configured = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '')
+  const isDev = Boolean(import.meta.env.DEV)
+  // 非 H5 端（微信小程序 / App）生产构建必须显式提供可达的 HTTPS 后端地址，禁止静默回退 127.0.0.1
+  let enforceProductionHttps = false
+  // #ifdef MP-WEIXIN
+  enforceProductionHttps = true
+  // #endif
+  // #ifdef APP-PLUS
+  enforceProductionHttps = true
+  // #endif
+  if (enforceProductionHttps && !isDev) {
+    if (!configured) {
+      throw new Error(
+        '生产构建缺少 VITE_API_BASE_URL：请在构建环境注入 https:// 可达后端域名（严禁使用 localhost/127.0.0.1 占位）'
+      )
+    }
+    const lower = configured.toLowerCase()
+    const isHttps = lower.startsWith('https://')
+    const isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(lower)
+    if (!isHttps || isLoopback) {
+      throw new Error(
+        '生产构建 VITE_API_BASE_URL 必须为 https:// 且不得指向 localhost/127.0.0.1；请检查构建环境变量'
+      )
+    }
+    return configured
+  }
   if (configured) {
     return configured
   }
@@ -18,6 +43,11 @@ function resolveApiBaseUrl(): string {
 }
 
 export const API_BASE_URL: string = resolveApiBaseUrl()
+
+/** 小程序/App 微信一键登录开关：默认关闭（后端 wechat.auth.enabled 未开时彻底不渲染按钮，避免必错 toast） */
+export const WECHAT_LOGIN_ENABLED: boolean = (import.meta.env.VITE_WECHAT_LOGIN_ENABLED || '')
+  .trim()
+  .toLowerCase() === 'true'
 
 /** 隐私政策版本：协议正文更新时递增，用于重新征得同意 */
 export const PRIVACY_VERSION = '1.0'

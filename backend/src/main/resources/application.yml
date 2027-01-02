@@ -67,6 +67,12 @@ springdoc:
 app:
   jobs:
     enabled: ${APP_JOBS_ENABLED:true}
+  upload:
+    # 单用户每日受控图片上传次数上限（Redis INCR + 2 天 TTL）
+    daily-limit: ${APP_UPLOAD_DAILY_LIMIT:200}
+  export:
+    # 单实例并发 Excel 导出上限（满载快速 429，防 OOM）
+    max-concurrent: ${APP_EXPORT_MAX_CONCURRENT:2}
 
 # 支付网关配置：默认仅在 dev/test 使用 MockPayGateway；prod Profile 启用 pay.mock.enabled=true 将启动失败。
 pay:

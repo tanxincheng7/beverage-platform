@@ -1,5 +1,6 @@
 package com.beverage.platform.common.storage;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -7,6 +8,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -26,6 +29,8 @@ public class FileUploadService {
     private static final long MAX_FILE_SIZE = 5L * 1024 * 1024;
     private static final ZoneId ZONE_SHANGHAI = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DATE_DIR = DateTimeFormatter.BASIC_ISO_DATE;
+    private static final String DAILY_QUOTA_KEY_PREFIX = "upload:daily:";
+    private static final Duration QUOTA_TTL = Duration.ofDays(2);
 
     private static final Map<String, String> MIME_TO_EXTENSION = Map.of(
             "image/jpeg", ".jpg",
@@ -33,12 +38,17 @@ public class FileUploadService {
             "image/webp", ".webp");
 
     private final ObjectStorageSpi objectStorage;
+    private final StringRedisTemplate stringRedisTemplate;
+    private final int dailyLimit;
 
-    public FileUploadService(ObjectStorageSpi objectStorage) {
+    public FileUploadService(ObjectStorageSpi objectStorage, StringRedisTemplate stringRedisTemplate,
+                             @Value("${app.upload.daily-limit:200}") int dailyLimit) {
         this.objectStorage = objectStorage;
+        this.stringRedisTemplate = stringRedisTemplate;
+        this.dailyLimit = dailyLimit;
     }
 
-    public FileUploadVo upload(MultipartFile file, String sceneRaw) {
+    public FileUploadVo upload(Long userId, MultipartFile file, String sceneRaw) {
         FileUploadScene scene = parseScene(sceneRaw);
         if (file == null || file.isEmpty()) {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "上传文件不能为空");
@@ -68,10 +78,54 @@ public class FileUploadService {
             throw new BizException(CommonErrorCode.BAD_REQUEST, "文件内容与类型不符或不受支持");
         }
         String dateDir = LocalDate.now(ZONE_SHANGHAI).format(DATE_DIR);
+        enforceDailyQuota(userId, dateDir);
         String filename = UUID.randomUUID().toString().replace("-", "") + detectedExtension;
         String key = scene.prefix() + dateDir + "/" + filename;
-        String storedKey = objectStorage.putObject(key, bytes, mime);
+        String storedKey;
+        try {
+            storedKey = objectStorage.putObject(key, bytes, mime);
+        } catch (RuntimeException e) {
+            // 存储失败回滚本次配额计数，避免用户因平台故障损失当日上传次数
+            rollbackQuota(userId, dateDir);
+            throw e;
+        }
         return new FileUploadVo(storedKey);
+    }
+
+    /**
+     * 单用户每日上传次数配额（Redis INCR + 2 天 TTL，默认 200 次/日，可配 app.upload.daily-limit）。
+     * dailyLimit <= 0 表示不启用配额限制（用于运维显式关闭）。
+     */
+    private void enforceDailyQuota(Long userId, String dateDir) {
+        if (userId == null) {
+            throw new BizException(CommonErrorCode.BAD_REQUEST, "无法识别当前登录用户");
+        }
+        if (dailyLimit <= 0) {
+            return;
+        }
+        String quotaKey = quotaKey(userId, dateDir);
+        Long used = stringRedisTemplate.opsForValue().increment(quotaKey);
+        if (used != null && used == 1L) {
+            stringRedisTemplate.expire(quotaKey, QUOTA_TTL);
+        }
+        if (used == null || used > dailyLimit) {
+            throw new BizException(CommonErrorCode.RATE_LIMITED, "今日上传次数已达上限，请明日再试");
+        }
+    }
+
+    private void rollbackQuota(Long userId, String dateDir) {
+        if (dailyLimit <= 0 || userId == null) {
+            return;
+        }
+        String quotaKey = quotaKey(userId, dateDir);
+        Long remaining = stringRedisTemplate.opsForValue().decrement(quotaKey);
+        if (remaining == null || remaining <= 0) {
+            stringRedisTemplate.delete(quotaKey);
+        }
+    }
+
+    private static String quotaKey(Long userId, String dateDir) {
+        return DAILY_QUOTA_KEY_PREFIX + userId + ":" + dateDir;
     }
 
     private static FileUploadScene parseScene(String raw) {

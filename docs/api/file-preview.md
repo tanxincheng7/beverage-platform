@@ -60,6 +60,7 @@
   - `payment/`：`biz_payment_record.receipt_urls` 或 `biz_credit_repayment.receipt_urls`（JSON 数组精确匹配）所属门店的启用成员；
   - `return/`：`biz_return_order.evidence_images` 或 `biz_return_item.image_urls` 所属退货单门店的启用成员；
   - `invoice/`：`biz_invoice_request.invoice_pdf_url` 所属开票申请门店的启用成员；
+  - `delivery/`：`biz_order.delivery_proof_url` 所属订单门店的启用成员；
   - `sfa/visits/`：`biz_visit_log.photo_url / original_photo_url` 且 `salesman_id == 当前用户`；
-  - `delivery/` 与其余未命中归属一律 `403 AUTH_403_001`。
+  - 其余前缀或未命中归属记录一律 `403 AUTH_403_001`。
 - 响应头与后台预览一致：按扩展名白名单设置 `Content-Type`、`X-Content-Type-Options: nosniff`、`Cache-Control: no-store`；图片 `inline`、PDF `attachment`。

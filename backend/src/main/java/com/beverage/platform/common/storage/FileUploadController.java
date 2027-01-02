@@ -8,6 +8,8 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.beverage.platform.common.api.ApiResult;
 
+import cn.dev33.satoken.stp.StpUtil;
+
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
@@ -29,6 +31,6 @@ public class FileUploadController {
     @PostMapping("/upload")
     public ApiResult<FileUploadVo> upload(@RequestParam(value = "file", required = false) MultipartFile file,
                                           @RequestParam(value = "scene", required = false) String scene) {
-        return ApiResult.ok(fileUploadService.upload(file, scene));
+        return ApiResult.ok(fileUploadService.upload(StpUtil.getLoginIdAsLong(), file, scene));
     }
 }

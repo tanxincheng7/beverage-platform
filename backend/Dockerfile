@@ -9,7 +9,10 @@ COPY src ./src
 # 镜像打包不依赖外部 MySQL/Redis：测试由 CI 的 mvn -B -ntp clean test 门禁执行
 RUN mvn -B -ntp -DskipTests package
 
+ARG FLYWAY_MAX_VERSION=12
 FROM eclipse-temurin:21-jre-jammy
+ARG FLYWAY_MAX_VERSION
+LABEL org.beverage.flyway-max-version="${FLYWAY_MAX_VERSION}"
 # 巡检/打卡等字体场景：安装 Noto CJK 并刷新字体缓存，确保 Graphics2D 中文水印正常渲染不乱码
 RUN apt-get update \
     && apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig curl \
